@@ -237,8 +237,9 @@ final class MediaKeyInterceptor {
         Task { @MainActor in
             switch keyType {
             case .soundUp, .soundDown, .mute:
-                let v = VolumeManager.shared.rawVolume
-                BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(v))
+                // Volume has its own side-capsule HUD, driven by the real Core Audio state. Posting
+                // the legacy overlay here would stack a second HUD on top of it.
+                break
             case .brightnessUp, .brightnessDown:
                 if command {
                     let v = KeyboardBacklightManager.shared.rawBrightness

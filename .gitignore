@@ -43,6 +43,7 @@ build/
 *.idea/
 
 # User-specific files
+Configuration/LocalSigning.xcconfig
 *.xcuserdatad/
 *.xcscheme
 *.xcodeproj/xcuserdata

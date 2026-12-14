@@ -36,6 +36,19 @@ enum HideNotchOption: String, Defaults.Serializable {
     case never
 }
 
+enum FloatingIslandShape: String, CaseIterable, Defaults.Serializable {
+    case capsule = "Capsule"
+    case simulatedNotch = "Simulated notch"
+}
+
+enum FloatingIslandOutline: String, CaseIterable, Defaults.Serializable {
+    case automatic = "Automatic"
+    case regular = "Regular"
+    case compact = "Compact"
+    case tinted = "Tinted"
+    case none = "Off"
+}
+
 // Define notification names at file scope
 extension Notification.Name {
     static let mediaControllerChanged = Notification.Name("mediaControllerChanged")
@@ -92,6 +105,7 @@ extension Defaults.Keys {
     static let notchHeight = Key<CGFloat>("notchHeight", default: 32)
     //static let openLastTabByDefault = Key<Bool>("openLastTabByDefault", default: false)
     static let showOnLockScreen = Key<Bool>("showOnLockScreen", default: false)
+    static let playLockScreenSound = Key<Bool>("playLockScreenSound", default: true)
     static let hideFromScreenRecording = Key<Bool>("hideFromScreenRecording", default: false)
     
     // MARK: Appearance
@@ -103,6 +117,10 @@ extension Defaults.Keys {
     static let lightingEffect = Key<Bool>("lightingEffect", default: true)
     static let enableShadow = Key<Bool>("enableShadow", default: true)
     static let cornerRadiusScaling = Key<Bool>("cornerRadiusScaling", default: true)
+    static let floatingIslandShape = Key<FloatingIslandShape>("floatingIslandShape", default: .capsule)
+    static let floatingIslandOutline = Key<FloatingIslandOutline>("floatingIslandOutline", default: .automatic)
+    static let floatingIslandWidth = Key<CGFloat>("floatingIslandWidth", default: floatingMusicPillWidth)
+    static let floatingIslandShowIdle = Key<Bool>("floatingIslandShowIdle", default: true)
 
     static let showNotHumanFace = Key<Bool>("showNotHumanFace", default: false)
     static let tileShowLabels = Key<Bool>("tileShowLabels", default: false)
@@ -124,11 +142,22 @@ extension Defaults.Keys {
     
     // MARK: Media playback
     static let coloredSpectrogram = Key<Bool>("coloredSpectrogram", default: true)
+    static let qqMusicRealWaveform = Key<Bool>("qqMusicRealWaveform", default: false)
     static let enableSneakPeek = Key<Bool>("enableSneakPeek", default: false)
     static let sneakPeekStyles = Key<SneakPeekStyle>("sneakPeekStyles", default: .standard)
     static let waitInterval = Key<Double>("waitInterval", default: 3)
     static let showShuffleAndRepeat = Key<Bool>("showShuffleAndRepeat", default: false)
     static let enableLyrics = Key<Bool>("enableLyrics", default: false)
+    // MARK: Floating island media appearance
+    static let showTotalDuration = Key<Bool>("showTotalDuration", default: false)
+    static let hideMediaSecondaryText = Key<Bool>("hideMediaSecondaryText", default: false)
+    static let scrollLongTitles = Key<Bool>("scrollLongTitles", default: true)
+    static let artworkSheen = Key<Bool>("artworkSheen", default: true)
+    static let pauseDimming = Key<Bool>("pauseDimming", default: true)
+    static let pausedArtworkGrayscale = Key<Bool>("pausedArtworkGrayscale", default: true)
+    static let floatingProgressGradient = Key<Bool>("floatingProgressGradient", default: true)
+    // Bundle identifiers whose media is hidden from every display path.
+    static let excludedMediaBundleIdentifiers = Key<[String]>("excludedMediaBundleIdentifiers", default: [])
     static let musicControlSlots = Key<[MusicControlButton]>(
         "musicControlSlots",
         default: MusicControlButton.defaultLayout

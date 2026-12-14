@@ -11,6 +11,8 @@ struct HoverButton: View {
     var icon: String
     var iconColor: Color = .primary
     var scale: Image.Scale = .medium
+    /// Explicit glyph size for the chunky floating-island controls; `nil` keeps the toolbar look.
+    var iconSize: CGFloat? = nil
     var action: () -> Void
     var contentTransition: ContentTransition = .symbolEffect;
     
@@ -18,6 +20,8 @@ struct HoverButton: View {
 
     var body: some View {
         let size = CGFloat(scale == .large ? 40 : 30)
+        let font: Font = iconSize.map { .system(size: $0, weight: .bold) }
+            ?? (scale == .large ? Font.largeTitle : Font.body).weight(.semibold)
         
         Button(action: action) {
             Rectangle()
@@ -26,13 +30,13 @@ struct HoverButton: View {
                 .frame(width: size, height: size)
                 .overlay {
                     Capsule()
-                        .fill(isHovering ? Color.gray.opacity(0.2) : .clear)
+                        .fill(isHovering ? Color.white.opacity(0.18) : .clear)
                         .frame(width: size, height: size)
                         .overlay {
                             Image(systemName: icon)
                                 .foregroundColor(iconColor)
                                 .contentTransition(contentTransition)
-                                .font(scale == .large ? .largeTitle : .body)
+                                .font(font)
                         }
                 }
         }

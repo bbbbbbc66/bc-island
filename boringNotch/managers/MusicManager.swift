@@ -582,7 +582,20 @@ class MusicManager: ObservableObject {
         }
     }
 
+    // MARK: - Source exclusion
+    /// True when the current media source is on the user's exclusion list.
+    /// Raw metadata, lyrics and playback control stay untouched; only display paths consult this.
+    var isCurrentSourceExcluded: Bool {
+        guard let identifier = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !identifier.isEmpty else { return false }
+        return Defaults[.excludedMediaBundleIdentifiers].contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .compare(identifier, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
     private func updateSneakPeek() {
+        guard !isCurrentSourceExcluded else { return }
         if isPlaying && Defaults[.enableSneakPeek] {
             if Defaults[.sneakPeekStyles] == .standard {
                 coordinator.toggleSneakPeek(status: true, type: .music)

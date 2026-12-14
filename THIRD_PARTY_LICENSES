@@ -431,3 +431,21 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 This Source Code Form is "Incompatible With Secondary Licenses", as
 defined by the Mozilla Public License, v. 2.0.
+
+-----------------------------------------------------------------------------
+                   Creative Commons Attribution 4.0 (CC BY 4.0)
+        applies to:
+        - "Airpods Pro With Magsafe Charging Case Ios15" by polyman Studio
+          (@Polyman_3D), https://sketchfab.com/3d-models/airpods-pro-with-magsafe-charging-case-ios15-52e5f28b37f94f05b6c0768773137689
+          License: https://creativecommons.org/licenses/by/4.0/
+          Requirements: author must be credited; commercial use is allowed.
+-----------------------------------------------------------------------------
+
+Modifications: the model is re-rendered offline into a 24-frame 192x192 RGBA PNG
+sequence used by the AirPods connect notice (camera, lighting and frame centre
+fixed; the subject rotates from a slightly side-on angle to the front and eases
+to a stop). No artwork is taken from iOS or any Apple system asset.
+
+Status: the rendered frames are NOT bundled yet. The sequence folder
+(boringNotch/AirPodsCaseSequence) currently holds only its README; until the
+frames are added, the notice shows the system SF Symbol instead.

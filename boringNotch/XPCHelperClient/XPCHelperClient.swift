@@ -146,6 +146,19 @@ final class XPCHelperClient: NSObject {
         }
     }
     
+    @MainActor
+    func readCodexUsage() async -> [CodexUsageWindow] {
+        do {
+            let data: Data? = try await ensureRemoteService().withContinuation { service, continuation in
+                service.readCodexUsage { continuation.resume(returning: $0) }
+            }
+            guard let data else { return [] }
+            return try JSONDecoder().decode([CodexUsageWindow].self, from: data)
+        } catch {
+            return []
+        }
+    }
+
     // MARK: - Keyboard Brightness
     
     nonisolated func isKeyboardBrightnessAvailable() async -> Bool {

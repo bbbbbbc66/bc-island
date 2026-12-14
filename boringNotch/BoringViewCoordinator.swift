@@ -50,6 +50,12 @@ struct ExpandedItem {
 class BoringViewCoordinator: ObservableObject {
     static let shared = BoringViewCoordinator()
 
+    enum LockIndicator: Equatable {
+        case locked
+        case unlocked
+    }
+
+    @Published var lockIndicator: LockIndicator?
     @Published var currentView: NotchViews = .home
     @Published var helloAnimationRunning: Bool = false
     private var sneakPeekDispatch: DispatchWorkItem?

@@ -11,6 +11,9 @@ import IOKit
 import CoreGraphics
 
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
+    @objc func readCodexUsage(with reply: @escaping (Data?) -> Void) {
+        CodexUsageReader.read(with: reply)
+    }
     
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {
         reply(AXIsProcessTrusted())

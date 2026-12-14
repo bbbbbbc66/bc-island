@@ -13,9 +13,35 @@ import Foundation
 final class VolumeManager: NSObject, ObservableObject {
     static let shared = VolumeManager()
 
+    /// Why a reading was taken. Only `.adjustment` may raise a HUD; everything else just syncs.
+    enum ChangeReason {
+        /// App start, an explicit refresh, or any read that is not a user action.
+        case sync
+        /// The default output device changed: the new device's level is not a user adjustment.
+        case deviceChange
+        /// The system woke from sleep: re-read only.
+        case wake
+        /// The user changed the volume or the mute state.
+        case adjustment
+    }
+
+    /// One real reading of the current output device.
+    struct Reading {
+        /// 0...1, or `nil` when the device exposes no readable volume.
+        let level: Float?
+        let isMuted: Bool
+    }
+
     @Published private(set) var rawVolume: Float = 0
     @Published private(set) var isMuted: Bool = false
     @Published private(set) var lastChangeAt: Date = .distantPast
+    /// False when the current output device exposes no readable volume. Callers must not show a
+    /// number in that case.
+    @Published private(set) var volumeReadable: Bool = false
+
+    /// Emits only for real user adjustments. Device switches, wake-ups and the initial sample never
+    /// reach this subject, so a HUD driven by it cannot pop by accident.
+    let adjustments = PassthroughSubject<Reading, Never>()
 
     let visibleDuration: TimeInterval = 1.2
 
@@ -25,10 +51,20 @@ final class VolumeManager: NSObject, ObservableObject {
     private var previousVolumeBeforeMute: Float32 = 0.2
     private var softwareMuted: Bool = false
 
+    private struct DeviceListener {
+        let device: AudioObjectID
+        let address: AudioObjectPropertyAddress
+        let block: AudioObjectPropertyListenerBlock
+    }
+
+    private var deviceListeners: [DeviceListener] = []
+    private var wakeObserver: NSObjectProtocol?
+
     private override init() {
         super.init()
         setupAudioListener()
-        fetchCurrentVolume()
+        fetchCurrentVolume(reason: .sync)
+        observeWake()
     }
 
     var shouldShowOverlay: Bool { Date().timeIntervalSince(lastChangeAt) < visibleDuration }
@@ -40,7 +76,6 @@ final class VolumeManager: NSObject, ObservableObject {
         let current = readVolumeInternal() ?? rawVolume
         let target = max(0, min(1, current + delta))
         setAbsolute(target)
-        BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(target))
     }
 
     @MainActor func decrease(stepDivisor: Float = 1.0) {
@@ -49,29 +84,13 @@ final class VolumeManager: NSObject, ObservableObject {
         let current = readVolumeInternal() ?? rawVolume
         let target = max(0, min(1, current - delta))
         setAbsolute(target)
-        BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(target))
     }
 
     @MainActor func toggleMuteAction() {
-        // Determine expected resulting state immediately and show HUD with that value
-        let deviceID = systemOutputDeviceID()
-        var willBeMuted = false
-        var resultingVolume: Float32 = rawVolume
-
-        if deviceID == kAudioObjectUnknown {
-            willBeMuted = !softwareMuted
-            resultingVolume = willBeMuted ? 0 : previousVolumeBeforeMute
-        } else {
-            let currentMuted = isMutedInternal()
-            willBeMuted = !currentMuted
-            resultingVolume = willBeMuted ? 0 : (readVolumeInternal() ?? rawVolume)
-        }
-
         toggleMuteInternal()
-        BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(willBeMuted ? 0 : resultingVolume))
     }
-    
-    func refresh() { fetchCurrentVolume() }
+
+    func refresh() { fetchCurrentVolume(reason: .sync) }
 
     func adjustRelative(delta: Float32) {
         if isMutedInternal() { toggleMuteInternal() }
@@ -121,9 +140,21 @@ final class VolumeManager: NSObject, ObservableObject {
         return defaultDeviceID
     }
 
-    private func fetchCurrentVolume() {
+    /// Reads the current device and publishes the result.
+    ///
+    /// `reason` decides whether the reading may raise a HUD: only `.adjustment` emits on
+    /// `adjustments`. `force` is used by the app's own controls, where the user acted even when the
+    /// value ends up unchanged (for example pressing volume-up at maximum).
+    private func fetchCurrentVolume(reason: ChangeReason = .sync, force: Bool = false) {
         let deviceID = systemOutputDeviceID()
-        guard deviceID != kAudioObjectUnknown else { return }
+        guard deviceID != kAudioObjectUnknown else {
+            DispatchQueue.main.async {
+                self.volumeReadable = false
+                self.didInitialFetch = true
+            }
+            return
+        }
+
         var volumes: [Float32] = []
         let candidateElements: [UInt32] = [kAudioObjectPropertyElementMain, 1, 2, 3, 4]
         for element in candidateElements {
@@ -131,48 +162,71 @@ final class VolumeManager: NSObject, ObservableObject {
                 volumes.append(v)
             }
         }
-        if !volumes.isEmpty {
-            let avg = max(0, min(1, volumes.reduce(0, +) / Float32(volumes.count)))
-            DispatchQueue.main.async {
-                if self.rawVolume != avg {  
-                    if self.didInitialFetch {
-                        self.lastChangeAt = Date()
-                    }
-                }
-                self.rawVolume = avg
-                self.didInitialFetch = true
+        let level: Float32? = volumes.isEmpty
+            ? nil
+            : max(0, min(1, volumes.reduce(0, +) / Float32(volumes.count)))
+        let muted = readHardwareMute(deviceID: deviceID)
 
+        DispatchQueue.main.async {
+            let previousLevel = self.rawVolume
+            let previousMuted = self.isMuted
+            let previousReadable = self.volumeReadable
+
+            if let level {
+                self.rawVolume = level
+                self.volumeReadable = true
+            } else {
+                // No readable volume on this device: the last number must not be shown.
+                self.volumeReadable = false
             }
-        }
+            if let muted { self.isMuted = muted }
 
+            let changed = (level != nil && (level != previousLevel || !previousReadable))
+                || (muted != nil && muted != previousMuted)
+
+            // The very first sample is always a sync, whatever asked for it.
+            if reason == .adjustment, self.didInitialFetch, changed || force {
+                self.lastChangeAt = Date()
+                self.adjustments.send(
+                    Reading(level: self.volumeReadable ? self.rawVolume : nil, isMuted: self.isMuted)
+                )
+            }
+            self.didInitialFetch = true
+        }
+    }
+
+    /// Hardware mute flag, or `nil` when the device has no such property.
+    private func readHardwareMute(deviceID: AudioObjectID) -> Bool? {
         var muteAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
-        if AudioObjectHasProperty(deviceID, &muteAddr) {
-            var sizeNeeded: UInt32 = 0
-            if AudioObjectGetPropertyDataSize(deviceID, &muteAddr, 0, nil, &sizeNeeded) == noErr,
-                sizeNeeded == UInt32(MemoryLayout<UInt32>.size)
-            {
-                var muted: UInt32 = 0
-                var mSize = sizeNeeded
-                if AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &mSize, &muted) == noErr
-                {
-                    let newMuted = muted != 0
-                    DispatchQueue.main.async {
-                        if self.isMuted != newMuted { self.lastChangeAt = Date() }
-                        self.isMuted = newMuted
-                    }
-                }
-            }
+        guard AudioObjectHasProperty(deviceID, &muteAddr) else { return nil }
+        var sizeNeeded: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &muteAddr, 0, nil, &sizeNeeded) == noErr,
+            sizeNeeded == UInt32(MemoryLayout<UInt32>.size)
+        else { return nil }
+        var muted: UInt32 = 0
+        var mSize = sizeNeeded
+        guard AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &mSize, &muted) == noErr else {
+            return nil
+        }
+        return muted != 0
+    }
+
+    private func observeWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            // A wake only re-syncs: it must never look like the user turned the volume.
+            self.registerDeviceListeners(for: self.systemOutputDeviceID())
+            self.fetchCurrentVolume(reason: .wake)
         }
     }
 
     private func setupAudioListener() {
-        let deviceID = systemOutputDeviceID()
-        guard deviceID != kAudioObjectUnknown else { return }
-
         var defaultDevAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -180,19 +234,30 @@ final class VolumeManager: NSObject, ObservableObject {
         )
         AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, nil
-        ) { _, _ in
-            self.fetchCurrentVolume()
+        ) { [weak self] _, _ in
+            guard let self else { return }
+            // Follow the new device: its own volume/mute listeners must be attached, and the level
+            // it reports is a sync, never an adjustment.
+            self.registerDeviceListeners(for: self.systemOutputDeviceID())
+            self.fetchCurrentVolume(reason: .deviceChange)
         }
 
-        var masterAddr = AudioObjectPropertyAddress(
+        registerDeviceListeners(for: systemOutputDeviceID())
+    }
+
+    /// Attaches volume/mute listeners to the given device, replacing any previous ones.
+    private func registerDeviceListeners(for deviceID: AudioObjectID) {
+        removeDeviceListeners()
+        guard deviceID != kAudioObjectUnknown else { return }
+
+        var addresses: [AudioObjectPropertyAddress] = []
+        var master = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
-        if AudioObjectHasProperty(deviceID, &masterAddr) {
-            AudioObjectAddPropertyListenerBlock(deviceID, &masterAddr, nil) { _, _ in
-                self.fetchCurrentVolume()
-            }
+        if AudioObjectHasProperty(deviceID, &master) {
+            addresses.append(master)
         } else {
             for ch in [UInt32(1), UInt32(2)] {
                 var chAddr = AudioObjectPropertyAddress(
@@ -200,25 +265,33 @@ final class VolumeManager: NSObject, ObservableObject {
                     mScope: kAudioDevicePropertyScopeOutput,
                     mElement: ch
                 )
-                if AudioObjectHasProperty(deviceID, &chAddr) {
-                    AudioObjectAddPropertyListenerBlock(deviceID, &chAddr, nil) { _, _ in
-                        self.fetchCurrentVolume()
-                    }
-                }
+                if AudioObjectHasProperty(deviceID, &chAddr) { addresses.append(chAddr) }
             }
         }
-
-        // Mute
         var muteAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
-        if AudioObjectHasProperty(deviceID, &muteAddr) {
-            AudioObjectAddPropertyListenerBlock(deviceID, &muteAddr, nil) { _, _ in
-                self.fetchCurrentVolume()
+        if AudioObjectHasProperty(deviceID, &muteAddr) { addresses.append(muteAddr) }
+
+        for address in addresses {
+            var addr = address
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.fetchCurrentVolume(reason: .adjustment)
+            }
+            if AudioObjectAddPropertyListenerBlock(deviceID, &addr, nil, block) == noErr {
+                deviceListeners.append(DeviceListener(device: deviceID, address: address, block: block))
             }
         }
+    }
+
+    private func removeDeviceListeners() {
+        for listener in deviceListeners {
+            var addr = listener.address
+            AudioObjectRemovePropertyListenerBlock(listener.device, &addr, nil, listener.block)
+        }
+        deviceListeners.removeAll()
     }
 
     private func readVolumeInternal() -> Float32? {
@@ -362,11 +435,17 @@ final class VolumeManager: NSObject, ObservableObject {
         return AudioObjectSetPropertyData(deviceID, &addr, 0, nil, sizeNeeded, &val) == noErr
     }
 
+    /// Publishes a change the app itself made on the user's behalf. `touchDate` marks it as a real
+    /// adjustment, so it always reaches the HUD even when the value ends up unchanged.
     private func publish(volume: Float32, muted: Bool, touchDate: Bool) {
         DispatchQueue.main.async {
             if touchDate { self.lastChangeAt = Date() }
             self.rawVolume = volume
             self.isMuted = muted
+            self.volumeReadable = true
+            if touchDate {
+                self.adjustments.send(Reading(level: volume, isMuted: muted))
+            }
         }
     }
 }

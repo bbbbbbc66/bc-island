@@ -141,6 +141,7 @@ struct GeneralSettings: View {
     @Default(.minimumHoverDuration) var minimumHoverDuration
     @Default(.nonNotchHeight) var nonNotchHeight
     @Default(.nonNotchHeightMode) var nonNotchHeightMode
+    @Default(.floatingIslandWidth) private var floatingIslandWidth
     @Default(.notchHeight) var notchHeight
     @Default(.notchHeightMode) var notchHeightMode
     @Default(.showOnAllDisplays) var showOnAllDisplays
@@ -241,19 +242,28 @@ struct GeneralSettings: View {
                     case .matchRealNotchSize:
                         nonNotchHeight = 32
                     case .custom:
-                        nonNotchHeight = 32
+                        nonNotchHeight = floatingIslandHeightRange.lowerBound
                     }
                     NotificationCenter.default.post(
                         name: Notification.Name.notchHeightChanged, object: nil)
                 }
                 if nonNotchHeightMode == .custom {
-                    Slider(value: $nonNotchHeight, in: 0...40, step: 1) {
-                        Text("Custom notch size - \(nonNotchHeight, specifier: "%.0f")")
+                    Slider(value: Binding(
+                        get: { min(max(nonNotchHeight, floatingIslandHeightRange.lowerBound), floatingIslandHeightRange.upperBound) },
+                        set: { nonNotchHeight = $0 }
+                    ), in: floatingIslandHeightRange, step: 1) {
+                        Text("Floating island height")
                     }
                     .onChange(of: nonNotchHeight) {
                         NotificationCenter.default.post(
                             name: Notification.Name.notchHeightChanged, object: nil)
                     }
+                }
+                Slider(value: $floatingIslandWidth, in: floatingIslandWidthRange, step: 1) {
+                    Text("Floating island width - \(floatingIslandWidth, specifier: "%.0f") pt")
+                }
+                .onChange(of: floatingIslandWidth) {
+                    NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
                 }
             } header: {
                 Text("Notch sizing")
@@ -289,7 +299,7 @@ struct GeneralSettings: View {
                 Toggle("Change media with horizontal gestures", isOn: .constant(false))
                     .disabled(true)
                 Defaults.Toggle(key: .closeGestureEnabled) {
-                    Text("Close gesture")
+                    Text("Swipe up to close on displays with a notch")
                 }
                 Slider(value: $gestureSensitivity, in: 100...300, step: 100) {
                     HStack {
@@ -310,7 +320,7 @@ struct GeneralSettings: View {
             }
         } footer: {
             Text(
-                "Two-finger swipe up on notch to close, two-finger swipe down on notch to open when **Open notch on hover** option is disabled"
+                "On the expanded floating island, swipe down with two fingers for the next activity or up for the previous activity. Swipe down to open the island when it is closed."
             )
             .multilineTextAlignment(.trailing)
             .foregroundStyle(.secondary)
@@ -595,11 +605,16 @@ struct Media: View {
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
     @ObservedObject var coordinator = BoringViewCoordinator.shared
+    @ObservedObject var musicManager = MusicManager.shared
+    @ObservedObject private var qqWaveform = QQMusicWaveform.shared
+    @Default(.qqMusicRealWaveform) private var qqMusicRealWaveform
     @Default(.hideNotchOption) var hideNotchOption
     @Default(.enableSneakPeek) private var enableSneakPeek
     @Default(.sneakPeekStyles) var sneakPeekStyles
 
     @Default(.enableLyrics) var enableLyrics
+    @Default(.excludedMediaBundleIdentifiers) private var excludedBundleIdentifiers
+    @State private var newBundleIdentifier: String = ""
 
     var body: some View {
         Form {
@@ -692,6 +707,94 @@ struct Media: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                Defaults.Toggle(key: .showTotalDuration) {
+                    Text("Show total duration instead of remaining time")
+                }
+                Defaults.Toggle(key: .hideMediaSecondaryText) {
+                    Text("Hide artist name")
+                }
+                Defaults.Toggle(key: .scrollLongTitles) {
+                    Text("Scroll long titles")
+                }
+                Defaults.Toggle(key: .artworkSheen) {
+                    Text("Artwork sheen while playing")
+                }
+                Defaults.Toggle(key: .pauseDimming) {
+                    Text("Dim player while paused")
+                }
+                Defaults.Toggle(key: .pausedArtworkGrayscale) {
+                    Text("Grayscale artwork while paused")
+                }
+                Defaults.Toggle(key: .floatingProgressGradient) {
+                    Text("Gradient progress bar on the floating island")
+                }
+                if #available(macOS 14.2, *) {
+                    Toggle("QQ 音乐真实波形", isOn: $qqMusicRealWaveform)
+                    if qqMusicRealWaveform {
+                        switch qqWaveform.status {
+                        case .idle:
+                            Text("播放 QQ 音乐时启用采集。")
+                        case .waitingForAudio:
+                            Text("等待音频。若系统提示录制系统音频，请选择允许。")
+                        case .live:
+                            Text("正在显示 QQ 音乐的真实波形。")
+                        case .unavailable:
+                            Text("当前无法采集。检查系统音频录制权限后，可关闭并重新打开此选项。")
+                        }
+                    }
+                }
+            } header: {
+                Text("Floating island media appearance")
+            } footer: {
+                Text("These options apply to the floating island player. Displays with a real notch keep their existing look.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                HStack {
+                    TextField("Bundle identifier", text: $newBundleIdentifier)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add") {
+                        addExcludedBundleIdentifier(newBundleIdentifier)
+                    }
+                    .disabled(newBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let current = musicManager.bundleIdentifier, !current.isEmpty,
+                   !excludedBundleIdentifiers.contains(where: { $0.caseInsensitiveCompare(current) == .orderedSame }) {
+                    Button("Exclude current source (\(current))") {
+                        addExcludedBundleIdentifier(current)
+                    }
+                }
+                if excludedBundleIdentifiers.isEmpty {
+                    Text("No media source is excluded.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(excludedBundleIdentifiers, id: \.self) { identifier in
+                        HStack {
+                            Text(identifier)
+                            Spacer()
+                            Button {
+                                removeExcludedBundleIdentifier(identifier)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(identifier)")
+                        }
+                    }
+                }
+            } header: {
+                Text("Excluded media sources")
+            } footer: {
+                Text("Media from these apps is hidden in the collapsed summary, the expanded player and the media sneak peek. Metadata is still read in the background so lyrics and playback control keep working.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HeadphoneBatterySettings()
         }
         .accentColor(.effectiveAccent)
         .navigationTitle("Media")
@@ -703,6 +806,50 @@ struct Media: View {
             return MediaControllerType.allCases.filter { $0 != .nowPlaying }
         } else {
             return MediaControllerType.allCases
+        }
+    }
+
+    private func addExcludedBundleIdentifier(_ raw: String) {
+        let identifier = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identifier.isEmpty else { return }
+        guard !excludedBundleIdentifiers.contains(where: { $0.caseInsensitiveCompare(identifier) == .orderedSame }) else {
+            newBundleIdentifier = ""
+            return
+        }
+        excludedBundleIdentifiers.append(identifier)
+        newBundleIdentifier = ""
+    }
+
+    private func removeExcludedBundleIdentifier(_ identifier: String) {
+        excludedBundleIdentifiers.removeAll { $0.caseInsensitiveCompare(identifier) == .orderedSame }
+    }
+}
+
+private struct HeadphoneBatterySettings: View {
+    @ObservedObject private var battery = AirPodsBattery.shared
+
+    var body: some View {
+        Section("Headphone battery") {
+            switch battery.authorization {
+            case .notDetermined:
+                Button("Enable headphone battery") { battery.requestAuthorization() }
+            case .allowedAlways:
+                Text("Bluetooth access is allowed.")
+                    .foregroundStyle(.secondary)
+            case .denied, .restricted:
+                Text("Bluetooth access is unavailable.")
+                    .foregroundStyle(.secondary)
+                Button("Open Bluetooth privacy settings") {
+                    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") else { return }
+                    NSWorkspace.shared.open(url)
+                }
+            @unknown default:
+                EmptyView()
+            }
+        }
+        .onAppear { battery.refreshAuthorization() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            battery.refreshAuthorization()
         }
     }
 }
@@ -1158,6 +1305,8 @@ struct Shelf: View {
 //}
 
 struct Appearance: View {
+    @Default(.floatingIslandShape) private var floatingIslandShape
+    @Default(.floatingIslandOutline) private var floatingIslandOutline
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @Default(.mirrorShape) var mirrorShape
     @Default(.sliderColor) var sliderColor
@@ -1182,6 +1331,22 @@ struct Appearance: View {
 
             } header: {
                 Text("General")
+            }
+
+            Section("Floating island on displays without a notch") {
+                Picker("Shape", selection: $floatingIslandShape) {
+                    ForEach(FloatingIslandShape.allCases, id: \.self) { shape in
+                        Text(LocalizedStringKey(shape.rawValue)).tag(shape)
+                    }
+                }
+                Picker("Outline", selection: $floatingIslandOutline) {
+                    ForEach(FloatingIslandOutline.allCases, id: \.self) { outline in
+                        Text(LocalizedStringKey(outline.rawValue)).tag(outline)
+                    }
+                }
+                Defaults.Toggle(key: .floatingIslandShowIdle) {
+                    Text("Show floating island when idle")
+                }
             }
 
             Section {
@@ -1621,6 +1786,9 @@ struct Advanced: View {
                 }
                 Defaults.Toggle(key: .showOnLockScreen) {
                     Text("Show notch on lock screen")
+                }
+                Defaults.Toggle(key: .playLockScreenSound) {
+                    Text("解锁提示音")
                 }
                 Defaults.Toggle(key: .hideFromScreenRecording) {
                     Text("Hide from screen recording")

@@ -478,3 +478,193 @@ struct ReminderToggle: View {
         .background(.black)
         .environmentObject(BoringViewModel())
 }
+
+// MARK: - Floating island calendar
+
+/// Compact calendar page for the floating island activity switcher.
+/// Left: weekday, day number and agenda. Right: month grid with today highlighted.
+/// Sized for the 350×156 compact panel so switching activities never resizes the island.
+struct FloatingCalendarView: View {
+    @EnvironmentObject var vm: BoringViewModel
+    @ObservedObject private var calendarManager = CalendarManager.shared
+    @State private var selectedDate = Date()
+
+    /// Red used for the weekday, month title and the today marker.
+    private static let accent = Color(red: 1.0, green: 0.27, blue: 0.23)
+
+    private var calendar: Calendar {
+        var calendar = Calendar.current
+        calendar.firstWeekday = 1  // Sunday, matching the reference layout
+        return calendar
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            leftColumn
+                .frame(width: 104, alignment: .leading)
+            monthGrid
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 8)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear { reload(Date()) }
+        .onChange(of: vm.notchState) { _, _ in reload(Date()) }
+    }
+
+    // MARK: Left column
+
+    private var leftColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(selectedDate.formatted(.dateTime.weekday(.wide)).uppercased())
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(Self.accent)
+
+            Text("\(calendar.component(.day, from: selectedDate))")
+                .font(.system(size: 38, weight: .medium, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.top, -2)
+
+            Spacer(minLength: 4)
+
+            if eventsForSelectedDate.isEmpty {
+                Text(calendar.isDateInToday(selectedDate) ? "No events today" : "No events")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(calendar.isDateInToday(selectedDate) ? "Your day is clear" : "Nothing scheduled")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.45))
+            } else {
+                ForEach(eventsForSelectedDate.prefix(3)) { event in
+                    eventRow(event)
+                }
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func eventRow(_ event: EventModel) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(Color(nsColor: event.calendar.color))
+                .frame(width: 5, height: 5)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(event.title)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                Text(event.isAllDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+        }
+        .padding(.bottom, 2)
+    }
+
+    private var eventsForSelectedDate: [EventModel] {
+        let day = calendar.startOfDay(for: selectedDate)
+        return EventListView.filteredEvents(events: calendarManager.events)
+            .filter { event in
+                let start = calendar.startOfDay(for: event.start)
+                let end = calendar.startOfDay(for: event.end)
+                return day >= start && day <= end
+            }
+            .sorted { $0.start < $1.start }
+    }
+
+    // MARK: Month grid
+
+    private var monthGrid: some View {
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: selectedDate)) ?? selectedDate
+        let daysInMonth = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 30
+        let leading = (calendar.component(.weekday, from: monthStart) - calendar.firstWeekday + 7) % 7
+        let rows = Int(ceil(Double(leading + daysInMonth) / 7.0))
+        // The compact panel only has room for five full-size rows; six-row months shrink a little
+        // so the last week is never pushed below the island clip.
+        let cellHeight: CGFloat = rows >= 6 ? 15 : 18
+
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(monthStart.formatted(.dateTime.month(.wide)).uppercased())
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(Self.accent)
+
+            HStack(spacing: 0) {
+                ForEach(weekdaySymbols, id: \.self) { symbol in
+                    Text(symbol)
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+
+            VStack(spacing: 1) {
+                ForEach(0..<rows, id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<7, id: \.self) { column in
+                            let day = row * 7 + column - leading + 1
+                            dayCell(day: day, daysInMonth: daysInMonth, monthStart: monthStart, cellHeight: cellHeight)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dayCell(day: Int, daysInMonth: Int, monthStart: Date, cellHeight: CGFloat) -> some View {
+        if day < 1 || day > daysInMonth {
+            Color.clear.frame(height: cellHeight)
+        } else {
+            let date = calendar.date(byAdding: .day, value: day - 1, to: monthStart) ?? monthStart
+            let isToday = calendar.isDateInToday(date)
+            let isSelected = !isToday && calendar.isDate(date, inSameDayAs: selectedDate)
+
+            Button {
+                select(date)
+            } label: {
+                ZStack {
+                    if isToday {
+                        Circle()
+                            .fill(Self.accent)
+                            .frame(width: cellHeight, height: cellHeight)
+                    } else if isSelected {
+                        Circle()
+                            .fill(.white.opacity(0.16))
+                            .frame(width: cellHeight, height: cellHeight)
+                    }
+                    Text("\(day)")
+                        .font(.system(size: cellHeight >= 18 ? 10.5 : 9.5,
+                                      weight: isToday ? .heavy : .medium, design: .rounded))
+                        .foregroundStyle(isToday ? .white : .white.opacity(0.92))
+                }
+                .frame(height: cellHeight)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var weekdaySymbols: [String] {
+        let symbols = calendar.veryShortStandaloneWeekdaySymbols
+        guard symbols.count == 7 else { return ["S", "M", "T", "W", "T", "F", "S"] }
+        let offset = calendar.firstWeekday - 1
+        return (0..<7).map { symbols[($0 + offset) % 7] }
+    }
+
+    // MARK: Actions
+
+    private func select(_ date: Date) {
+        selectedDate = date
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        reload(date)
+    }
+
+    private func reload(_ date: Date) {
+        selectedDate = date
+        Task {
+            await calendarManager.updateCurrentDate(date)
+        }
+    }
+}

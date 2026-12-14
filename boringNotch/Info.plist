@@ -7,6 +7,10 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Boring Notch uses QQ Music’s audio output to animate the waveform in the island. It does not save or send the audio.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Boring Notch reads the battery level of your connected AirPods so it can show a battery ring in the island when they connect. Nothing is stored or sent anywhere.</string>
 	<key>SUEnableDownloaderService</key>
 	<true/>
 	<key>SUEnableInstallerLauncherService</key>

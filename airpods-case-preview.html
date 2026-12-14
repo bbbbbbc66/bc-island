@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AirPods case turn — local preview</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 28px;
+    background: #141416; color: #e8e8ea;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 24px; color: #9a9aa0; }
+  .row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
+  .card { background: #1c1c1f; border: 1px solid #2c2c31; border-radius: 14px; padding: 18px; }
+  .label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #8a8a92; margin-bottom: 10px; }
+  .checker {
+    width: 192px; height: 192px; border-radius: 10px;
+    background-image:
+      linear-gradient(45deg, #2a2a2e 25%, transparent 25%),
+      linear-gradient(-45deg, #2a2a2e 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2a2a2e 75%),
+      linear-gradient(-45deg, transparent 75%, #2a2a2e 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-color: #202024;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .checker img { width: 192px; height: 192px; display: block; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 0 10px; height: 32px; border-radius: 16px; background: #000;
+    border: 1px solid rgba(255,255,255,.16);
+    font-weight: 700; font-size: 12.5px; color: #fff;
+  }
+  .pill .art { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; }
+  .pill .art img { width: 28px; height: 28px; display: block; }
+  .pill .glyph { font-size: 15px; }
+  .controls { margin-top: 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button {
+    background: #2a2a30; color: #fff; border: 1px solid #3a3a42;
+    border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer;
+  }
+  button:disabled { opacity: .4; cursor: default; }
+  label.toggle { display: inline-flex; gap: 6px; align-items: center; color: #c8c8ce; }
+  .status { margin-top: 12px; font-size: 13px; color: #c8c8ce; }
+  .ok { color: #4cd964; } .bad { color: #ff6b6b; }
+  .frames { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 10px; max-width: 420px; }
+  .frames span {
+    font-size: 10px; text-align: center; padding: 3px 0; border-radius: 4px;
+    background: #26262b; color: #77777e; font-variant-numeric: tabular-nums;
+  }
+  .frames span.have { background: #1f3a26; color: #7ee08f; }
+  .frames span.miss { background: #3a1f22; color: #ff8a8a; }
+  a { color: #7ab8ff; }
+  code { background: #26262b; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .note { margin-top: 18px; max-width: 640px; color: #a8a8b0; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>AirPods case turn — local preview</h1>
+<p class="sub">Pre-rendered sequence, played once and then held on the last frame. No looping, no runtime 3D.</p>
+
+<div class="row">
+  <div class="card">
+    <div class="label">Source frame · 192×192 with alpha</div>
+    <div class="checker"><img id="stage" alt=""></div>
+    <div class="controls">
+      <button id="replay" disabled>Play once</button>
+      <label class="toggle"><input type="checkbox" id="reduce"> Reduce Motion</label>
+    </div>
+    <div class="status" id="status">Checking frames…</div>
+  </div>
+
+  <div class="card">
+    <div class="label">In the closed pill (actual size)</div>
+    <div class="pill">
+      <span class="art" id="pillArt"></span>
+      <span>Connected</span>
+    </div>
+    <div class="status" id="pillNote"></div>
+  </div>
+
+  <div class="card">
+    <div class="label">Frame inventory</div>
+    <div class="frames" id="grid"></div>
+  </div>
+</div>
+
+<div class="note">
+  <p><strong>Expected files</strong> in <code>boringNotch/AirPodsCaseSequence/</code>:
+     <code>frame_00.png</code> … <code>frame_23.png</code> — 24 frames, 192×192, RGBA.
+     Subject: white AirPods in an open charging case, turning from a slightly side-on angle to the
+     front and easing to a stop. Camera, lighting and frame centre fixed; the lid is never cropped.</p>
+  <p>If any frame is missing the app shows a static image instead — the system SF Symbol. The
+     placeholder below is drawn by this page only; it is not shipped and does not stand in for the
+     real artwork.</p>
+  <p><strong>Attribution</strong> — model “Airpods Pro With Magsafe Charging Case Ios15” by
+     <strong>polyman Studio (@Polyman_3D)</strong>,
+     <a href="https://sketchfab.com/3d-models/airpods-pro-with-magsafe-charging-case-ios15-52e5f28b37f94f05b6c0768773137689">Sketchfab link</a>,
+     licensed <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> (credit required,
+     commercial use allowed). Modifications: re-rendered offline into this 24-frame sequence.</p>
+</div>
+
+<script>
+(function () {
+  var COUNT = 24, STEP_MS = 1000 / COUNT;
+  var DIR = 'boringNotch/AirPodsCaseSequence/';
+  var stage = document.getElementById('stage');
+  var pillArt = document.getElementById('pillArt');
+  var statusEl = document.getElementById('status');
+  var pillNote = document.getElementById('pillNote');
+  var grid = document.getElementById('grid');
+  var replay = document.getElementById('replay');
+  var reduce = document.getElementById('reduce');
+
+  var frames = new Array(COUNT);
+  var have = 0, timer = null;
+
+  function name(i) { return 'frame_' + (i < 10 ? '0' : '') + i + '.png'; }
+
+  // Neutral placeholder drawn here, never shipped: the app falls back to its SF Symbol.
+  function placeholderDataURI() {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">' +
+      '<g fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round">' +
+      '<path d="M56 112v-20a40 40 0 0 1 80 0v20"/><rect x="44" y="108" width="26" height="44" rx="12"/>' +
+      '<rect x="122" y="108" width="26" height="44" rx="12"/></g></svg>';
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+  }
+
+  function showStatic() {
+    var src = have === COUNT ? frames[COUNT - 1].src : placeholderDataURI();
+    stage.src = src;
+    pillArt.innerHTML = '';
+    var img = new Image();
+    img.src = src;
+    pillArt.appendChild(img);
+  }
+
+  function playOnce() {
+    clearInterval(timer);
+    if (have !== COUNT) { showStatic(); return; }
+    if (reduce.checked) { showStatic(); statusEl.innerHTML = 'Reduce Motion: static last frame, no playback.'; return; }
+    var i = 0;
+    stage.src = frames[0].src;
+    pillArt.innerHTML = '';
+    var p = new Image(); p.src = frames[0].src; pillArt.appendChild(p);
+    statusEl.innerHTML = 'Playing once…';
+    timer = setInterval(function () {
+      i += 1;
+      if (i >= COUNT) {
+        clearInterval(timer);
+        showStatic();
+        statusEl.innerHTML = '<span class="ok">Done — holding last frame (frame_23). No loop.</span>';
+        return;
+      }
+      stage.src = frames[i].src;
+      p.src = frames[i].src;
+    }, STEP_MS);
+  }
+
+  function render() {
+    grid.innerHTML = '';
+    for (var i = 0; i < COUNT; i++) {
+      var s = document.createElement('span');
+      s.textContent = (i < 10 ? '0' : '') + i;
+      s.className = frames[i] ? 'have' : 'miss';
+      grid.appendChild(s);
+    }
+
+    if (have === COUNT) {
+      statusEl.innerHTML = '<span class="ok">24/24 frames found.</span>';
+      pillNote.innerHTML = 'Sequence available.';
+      replay.disabled = false;
+      playOnce();
+    } else {
+      var missing = [];
+      for (var j = 0; j < COUNT; j++) if (!frames[j]) missing.push(name(j));
+      statusEl.innerHTML = '<span class="bad">' + have + '/24 frames found — showing the static fallback.</span>';
+      pillNote.innerHTML = 'Missing: <code>' + missing.join('</code> <code>') + '</code>';
+      replay.disabled = true;
+      showStatic();
+    }
+  }
+
+  for (var i = 0; i < COUNT; i++) {
+    (function (idx) {
+      var cell = document.createElement('span');
+      cell.textContent = (idx < 10 ? '0' : '') + idx;
+      grid.appendChild(cell);
+      var img = new Image();
+      img.onload = function () { frames[idx] = img; have += 1; if (have === COUNT || idx === COUNT - 1) render(); };
+      img.onerror = function () { if (idx === COUNT - 1) render(); };
+      img.src = DIR + name(idx);
+    })(i);
+  }
+
+  replay.addEventListener('click', playOnce);
+  reduce.addEventListener('change', function () {
+    if (reduce.checked) { clearInterval(timer); showStatic(); }
+    else if (have === COUNT) { playOnce(); }
+  });
+})();
+</script>
+</body>
+</html>

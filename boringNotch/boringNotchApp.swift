@@ -65,6 +65,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
     private var isScreenLocked: Bool = false
+    private var unlockIndicatorTask: Task<Void, Never>?
+    private lazy var lockScreenClick: AVAudioPlayer? = {
+        guard let url = Bundle.main.url(forResource: "lock-click", withExtension: "wav"),
+              let player = try? AVAudioPlayer(contentsOf: url) else { return nil }
+        player.volume = 1
+        return player
+    }()
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
 
@@ -82,6 +89,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenUnlockedObserver = nil
         }
+        QQMusicWaveform.shared.stop()
         MusicManager.shared.destroy()
         cleanupDragDetectors()
         cleanupWindows()
@@ -91,21 +99,43 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func onScreenLocked(_ notification: Notification) {
         isScreenLocked = true
+        unlockIndicatorTask?.cancel()
         if !Defaults[.showOnLockScreen] {
+            coordinator.lockIndicator = nil
             cleanupWindows()
         } else {
+            coordinator.lockIndicator = .locked
             enableSkyLightOnAllWindows()
         }
     }
 
     @MainActor
     func onScreenUnlocked(_ notification: Notification) {
+        let changed = isScreenLocked
         isScreenLocked = false
+        let showsIndicator = Defaults[.showOnLockScreen] && coordinator.lockIndicator == .locked
+        if showsIndicator { coordinator.lockIndicator = .unlocked }
         if !Defaults[.showOnLockScreen] {
+            coordinator.lockIndicator = nil
             adjustWindowPosition(changeAlpha: true)
         } else {
             disableSkyLightOnAllWindows()
+            if showsIndicator {
+                unlockIndicatorTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self, !self.isScreenLocked else { return }
+                    self.coordinator.lockIndicator = nil
+                }
+            }
         }
+        if changed { playLockScreenClick() }
+    }
+
+    @MainActor
+    private func playLockScreenClick() {
+        guard Defaults[.playLockScreenSound], let lockScreenClick else { return }
+        lockScreenClick.currentTime = 0
+        lockScreenClick.play()
     }
     
     @MainActor
@@ -125,22 +155,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     @MainActor
     private func disableSkyLightOnAllWindows() {
-        // Delay disabling SkyLight to avoid flicker during unlock transition
-        Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            await MainActor.run {
-                if Defaults[.showOnAllDisplays] {
-                    self.windows.values.forEach { window in
-                        if let skyWindow = window as? BoringNotchSkyLightWindow {
-                            skyWindow.disableSkyLight()
-                        }
-                    }
-                } else {
-                    if let skyWindow = self.window as? BoringNotchSkyLightWindow {
-                        skyWindow.disableSkyLight()
-                    }
-                }
+        if Defaults[.showOnAllDisplays] {
+            for case let skyWindow as BoringNotchSkyLightWindow in windows.values {
+                skyWindow.disableSkyLight()
             }
+        } else if let skyWindow = window as? BoringNotchSkyLightWindow {
+            skyWindow.disableSkyLight()
         }
     }
 
@@ -202,7 +222,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Create notch region at the top-center of the screen where an open notch would occupy
         let notchRegion = CGRect(
             x: screenFrame.midX - notchWidth / 2,
-            y: screenFrame.maxY - notchHeight,
+            y: notchPanelTop(on: screen) - notchHeight,
             width: notchWidth,
             height: notchHeight
         )
@@ -274,12 +294,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.setFrameOrigin(
             NSPoint(
                 x: screenFrame.origin.x + (screenFrame.width / 2) - window.frame.width / 2,
-                y: screenFrame.origin.y + screenFrame.height - window.frame.height
+                y: notchPanelTop(on: screen) - window.frame.height
             ))
         window.alphaValue = 1
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Defaults[.playLockScreenSound] { lockScreenClick?.prepareToPlay() }
+        AirPodsBattery.shared.refreshAuthorization()
+        AudioOutputMonitor.shared.start()
+        QQMusicWaveform.shared.start()
 
         NotificationCenter.default.addObserver(
             self,
@@ -338,7 +362,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         screenLockedObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name(rawValue: "com.apple.screenIsLocked"),
             object: nil, queue: .main) { [weak self] notification in
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     self?.onScreenLocked(notification)
                 }
         }
@@ -346,7 +370,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         screenUnlockedObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name(rawValue: "com.apple.screenIsUnlocked"),
             object: nil, queue: .main) { [weak self] notification in
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     self?.onScreenUnlocked(notification)
                 }
         }
@@ -475,6 +499,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func adjustWindowPosition(changeAlpha: Bool = false) {
+        guard !isScreenLocked || Defaults[.showOnLockScreen] else { return }
         if Defaults[.showOnAllDisplays] {
             let currentScreenUUIDs = Set(NSScreen.screens.compactMap { $0.displayUUID })
 
@@ -526,7 +551,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             vm.screenUUID = selectedScreen.displayUUID
-            vm.notchSize = getClosedNotchSize(screenUUID: selectedScreen.displayUUID)
+            vm.closedNotchSize = getClosedNotchSize(screenUUID: selectedScreen.displayUUID)
+            if vm.notchState == .closed {
+                vm.notchSize = vm.closedNotchSize
+            }
 
             if window == nil {
                 window = createBoringNotchWindow(for: selectedScreen, with: vm)

@@ -102,6 +102,10 @@ class BoringViewModel: NSObject, ObservableObject {
             .store(in: &cancellables)
     }
 
+    var isFloatingIsland: Bool {
+        usesFloatingIsland(on: screenUUID.flatMap { NSScreen.screen(withUUID: $0) } ?? NSScreen.main)
+    }
+
     // Computed property for effective notch height
     var effectiveClosedNotchHeight: CGFloat {
         let currentScreen = screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
@@ -110,7 +114,7 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     var chinHeight: CGFloat {
-        if !Defaults[.hideTitleBar] {
+        if isFloatingIsland || !Defaults[.hideTitleBar] {
             return 0
         }
 
@@ -180,10 +184,12 @@ class BoringViewModel: NSObject, ObservableObject {
         let screenFrame = getScreenFrame(screenUUID)
         if let frame = screenFrame {
             
-            let baseY = frame.maxY - notchSize.height
+            let screen = screenUUID.flatMap { NSScreen.screen(withUUID: $0) } ?? NSScreen.main
+            let top = screen.map { notchPanelTop(on: $0) } ?? frame.maxY
             let baseX = frame.midX - notchSize.width / 2
-            
-            return position.y >= baseY && position.x >= baseX && position.x <= baseX + notchSize.width
+
+            return (top - notchSize.height...top).contains(position.y)
+                && (baseX...baseX + notchSize.width).contains(position.x)
         }
         
         return false

@@ -14,12 +14,20 @@ import SwiftUI
 
 struct MusicPlayerView: View {
     @EnvironmentObject var vm: BoringViewModel
+    @ObservedObject var musicManager = MusicManager.shared
     let albumArtNamespace: Namespace.ID
 
     var body: some View {
-        HStack {
-            AlbumArtView(vm: vm, albumArtNamespace: albumArtNamespace).padding(.all, 5)
-            MusicControlsView().drawingGroup().compositingGroup()
+        if musicManager.isCurrentSourceExcluded {
+            // Excluded sources are hidden from the expanded player as well, not just from the title.
+            EmptyView()
+        } else if vm.isFloatingIsland {
+            MusicControlsView(floatingAlbumArtNamespace: albumArtNamespace)
+        } else {
+            HStack {
+                AlbumArtView(vm: vm, albumArtNamespace: albumArtNamespace).padding(.all, 5)
+                MusicControlsView().drawingGroup().compositingGroup()
+            }
         }
     }
 }
@@ -113,25 +121,216 @@ struct MusicControlsView: View {
     @ObservedObject var musicManager = MusicManager.shared
         @EnvironmentObject var vm: BoringViewModel
         @ObservedObject var webcamManager = WebcamManager.shared
+    @ObservedObject private var coordinator = BoringViewCoordinator.shared
+    @ObservedObject private var shelf = ShelfStateViewModel.shared
     @State private var sliderValue: Double = 0
     @State private var dragging: Bool = false
     @State private var lastDragged: Date = .distantPast
+    @State private var showsFloatingOptions = false
     @Default(.musicControlSlots) private var slotConfig
     @Default(.musicControlSlotLimit) private var slotLimit
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var floatingAlbumArtNamespace: Namespace.ID? = nil
 
     var body: some View {
-        VStack(alignment: .leading) {
-            songInfoAndSlider
-            slotToolbar
+        Group {
+            if let namespace = floatingAlbumArtNamespace {
+                floatingPlayer(namespace: namespace)
+            } else {
+                VStack(alignment: .leading) {
+                    songInfoAndSlider
+                    slotToolbar
+                }
+            }
         }
         .buttonStyle(PlainButtonStyle())
+    }
+
+    private func floatingPlayer(namespace: Namespace.ID) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 16) {
+                floatingArtwork(namespace: namespace)
+                GeometryReader { geometry in
+                    floatingMetadata(width: geometry.size.width)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                }
+                .frame(height: 60)
+                // Track swipes stay on the playback area so the slider and calendar keep their own gestures.
+                .swipeGesture { direction in
+                    handleTrackSwipe(direction)
+                }
+
+                floatingPlaybackIndicator(namespace: namespace)
+            }
+
+            musicSlider(isFloating: true)
+                .padding(.top, 5)
+
+            floatingControls
+                .frame(height: 40)
+                .padding(.top, 5)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 12)
+    }
+
+    private func handleTrackSwipe(_ direction: PanDirection) {
+        guard Defaults[.enableGestures], vm.notchState == .open else { return }
+        switch direction {
+        case .left:
+            MusicManager.shared.nextTrack()
+        case .right:
+            MusicManager.shared.previousTrack()
+        default:
+            break
+        }
+    }
+
+    @ViewBuilder
+    private func floatingPlaybackIndicator(namespace: Namespace.ID) -> some View {
+        let type = coordinator.sneakPeek.type
+        let isSystemHUD = type == .volume || type == .brightness || type == .backlight || type == .mic
+        if coordinator.sneakPeek.show && Defaults[.showOpenNotchHUD] && isSystemHUD {
+            OpenNotchHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value,
+                         icon: $coordinator.sneakPeek.icon)
+        } else {
+            FloatingMusicSpectrum(isPlaying: musicManager.isPlaying, artworkColor: musicManager.avgColor,
+                                  sourceBundleIdentifier: musicManager.bundleIdentifier, namespace: namespace, isExpanded: true)
+        }
+    }
+
+    private func floatingArtwork(namespace: Namespace.ID) -> some View {
+        Button {
+            musicManager.openMusicApp()
+        } label: {
+            FloatingMusicArtwork(image: musicManager.albumArt, size: 60,
+                                 cornerRadius: Defaults[.cornerRadiusScaling] ? 18 : 9, namespace: namespace,
+                                 isPlaying: musicManager.isPlaying)
+        }
+        .accessibilityLabel("Open music app")
+        .background {
+            if Defaults[.lightingEffect] {
+                Image(nsImage: musicManager.albumArt)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 70, height: 70)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .blur(radius: 18)
+                    .opacity(musicManager.isPlaying ? 0.15 : 0)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func floatingMetadata(width: CGFloat) -> some View {
+        let artistColor = Defaults[.playerColorTinting]
+            ? Color(nsColor: musicManager.avgColor.blended(withFraction: 0.5, of: .white) ?? musicManager.avgColor)
+            : .white.opacity(0.6)
+        return VStack(alignment: .leading, spacing: 1) {
+            floatingTrackText($musicManager.songTitle, width: width,
+                              font: .system(size: 17, weight: .bold, design: .rounded),
+                              color: .white, height: 21)
+            if !Defaults[.hideMediaSecondaryText] {
+                floatingTrackText($musicManager.artistName, width: width,
+                                  font: .system(size: 13.5, weight: .medium, design: .rounded),
+                                  color: artistColor, height: 17)
+            }
+            if Defaults[.enableLyrics] {
+                lyricsLine(width: width)
+                    .frame(height: 15)
+            }
+        }
+        .opacity(musicManager.isPlaying || !Defaults[.pauseDimming] ? 1 : 0.6)
+        .animation(.smooth(duration: 0.28), value: musicManager.isPlaying)
+    }
+
+    private func floatingTrackText(_ text: Binding<String>, width: CGFloat, font: Font, color: Color, height: CGFloat) -> some View {
+        let label = Text(text.wrappedValue).font(font).foregroundStyle(color).lineLimit(1)
+        return ViewThatFits(in: .horizontal) {
+            label.fixedSize(horizontal: true, vertical: false)
+            if !reduceMotion && Defaults[.scrollLongTitles] {
+                MarqueeText(text, font: font, textColor: color, frameWidth: width)
+            }
+            label.truncationMode(.tail)
+        }
+        .frame(height: height)
+        .accessibilityLabel(Text(text.wrappedValue))
+    }
+
+    private var floatingControls: some View {
+        let slots = activeSlots.filter { $0 != .none }
+        let primary = slots.filter { $0 == .previous || $0 == .playPause || $0 == .next }
+        let secondary = slots.filter { !primary.contains($0) }
+        let allowsShelf = Defaults[.boringShelf] && (!shelf.isEmpty || coordinator.alwaysShowTabs)
+        let allowsCamera = Defaults[.showMirror]
+
+        return ZStack(alignment: .trailing) {
+            if showsFloatingOptions {
+                floatingControlOptions(secondary, allowsShelf: allowsShelf, allowsCamera: allowsCamera)
+                    .padding(.trailing, 36)
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity)
+            } else {
+                floatingButtons(primary, spacing: 26)
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity)
+            }
+            if allowsShelf || allowsCamera || !secondary.isEmpty {
+                HoverButton(icon: showsFloatingOptions ? "xmark" : "ellipsis",
+                            iconColor: .white.opacity(0.55), iconSize: 18) {
+                    withAnimation(.smooth(duration: 0.22)) {
+                        showsFloatingOptions.toggle()
+                    }
+                }
+                .accessibilityLabel(showsFloatingOptions ? "Back to playback controls" : "More controls")
+            }
+        }
+    }
+
+    private func floatingControlOptions(_ slots: [MusicControlButton], allowsShelf: Bool, allowsCamera: Bool) -> some View {
+        HStack(spacing: 4) {
+            floatingButtons(slots, spacing: 4, isSecondary: true)
+            if allowsShelf {
+                HoverButton(icon: "tray", iconColor: .white.opacity(0.7), iconSize: 18) {
+                    withAnimation(.smooth) {
+                        coordinator.currentView = .shelf
+                    }
+                }
+                .accessibilityLabel("Shelf")
+            }
+            if allowsCamera {
+                HoverButton(icon: "web.camera", iconColor: .white.opacity(0.7), iconSize: 18) {
+                    showsFloatingOptions = false
+                    vm.toggleCameraPreview()
+                }
+                .accessibilityLabel("Camera")
+            }
+        }
+    }
+
+    private func floatingButtons(_ slots: [MusicControlButton], spacing: CGFloat, isSecondary: Bool = false) -> some View {
+        HStack(spacing: spacing) {
+            ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
+                slotView(for: slot, iconSize: floatingIconSize(for: slot, isSecondary: isSecondary))
+                    .scaleEffect(isSecondary && slot != .volume ? 0.85 : 1)
+                    .opacity(isSecondary ? 0.68 : 1)
+                    .accessibilityLabel(slot == .playPause ? (musicManager.isPlaying ? "Pause" : "Play") : slot.label)
+            }
+        }
+    }
+
+    /// Chunky glyph sizes for the floating island: a large solid play/pause, smaller transport keys.
+    private func floatingIconSize(for slot: MusicControlButton, isSecondary: Bool) -> CGFloat? {
+        if isSecondary { return slot == .volume ? nil : 18 }
+        return slot == .playPause ? 30 : 22
     }
 
     private var songInfoAndSlider: some View {
         GeometryReader { geo in
             VStack(alignment: .leading, spacing: 4) {
                 songInfo(width: geo.size.width)
-                musicSlider
+                musicSlider()
             }
         }
         .padding(.top, 10)
@@ -154,42 +353,46 @@ struct MusicControlsView: View {
             )
             .fontWeight(.medium)
             if Defaults[.enableLyrics] {
-                TimelineView(.animation(minimumInterval: 0.25)) { timeline in
-                    let currentElapsed: Double = {
-                        guard musicManager.isPlaying else { return musicManager.elapsedTime }
-                        let delta = timeline.date.timeIntervalSince(musicManager.timestampDate)
-                        let progressed = musicManager.elapsedTime + (delta * musicManager.playbackRate)
-                        return min(max(progressed, 0), musicManager.songDuration)
-                    }()
-                    let line: String = {
-                        if musicManager.isFetchingLyrics { return "Loading lyrics…" }
-                        if !musicManager.syncedLyrics.isEmpty {
-                            return musicManager.lyricLine(at: currentElapsed)
-                        }
-                        let trimmed = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
-                    }()
-                    let isPersian = line.unicodeScalars.contains { scalar in
-                        let v = scalar.value
-                        return v >= 0x0600 && v <= 0x06FF
-                    }
-                    MarqueeText(
-                        .constant(line),
-                        font: .subheadline,
-                        nsFont: .subheadline,
-                        textColor: musicManager.isFetchingLyrics ? .gray.opacity(0.7) : .gray,
-                        frameWidth: width
-                    )
-                    .font(isPersian ? .custom("Vazirmatn-Regular", size: NSFont.preferredFont(forTextStyle: .subheadline).pointSize) : .subheadline)
-                    .lineLimit(1)
-                    .opacity(musicManager.isPlaying ? 1 : 0)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                lyricsLine(width: width)
             }
         }
     }
 
-    private var musicSlider: some View {
+    private func lyricsLine(width: CGFloat) -> some View {
+        TimelineView(.animation(minimumInterval: 0.25)) { timeline in
+            let currentElapsed: Double = {
+                guard musicManager.isPlaying else { return musicManager.elapsedTime }
+                let delta = timeline.date.timeIntervalSince(musicManager.timestampDate)
+                let progressed = musicManager.elapsedTime + (delta * musicManager.playbackRate)
+                return min(max(progressed, 0), musicManager.songDuration)
+            }()
+            let line: String = {
+                if musicManager.isFetchingLyrics { return "Loading lyrics…" }
+                if !musicManager.syncedLyrics.isEmpty {
+                    return musicManager.lyricLine(at: currentElapsed)
+                }
+                let trimmed = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
+            }()
+            let isPersian = line.unicodeScalars.contains { scalar in
+                let v = scalar.value
+                return v >= 0x0600 && v <= 0x06FF
+            }
+            MarqueeText(
+                .constant(line),
+                font: .subheadline,
+                nsFont: .subheadline,
+                textColor: musicManager.isFetchingLyrics ? .gray.opacity(0.7) : .gray,
+                frameWidth: width
+            )
+            .font(isPersian ? .custom("Vazirmatn-Regular", size: NSFont.preferredFont(forTextStyle: .subheadline).pointSize) : .subheadline)
+            .lineLimit(1)
+            .opacity(musicManager.isPlaying ? 1 : 0)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    private func musicSlider(isFloating: Bool = false) -> some View {
         TimelineView(.animation(minimumInterval: musicManager.playbackRate > 0 ? 0.1 : nil)) { timeline in
             MusicSliderView(
                 sliderValue: $sliderValue,
@@ -201,12 +404,13 @@ struct MusicControlsView: View {
                 timestampDate: musicManager.timestampDate,
                 elapsedTime: musicManager.elapsedTime,
                 playbackRate: musicManager.playbackRate,
-                isPlaying: musicManager.isPlaying
+                isPlaying: musicManager.isPlaying,
+                isFloating: isFloating
             ) { newValue in
                 MusicManager.shared.seek(to: newValue)
             }
-            .padding(.top, 5)
-            .frame(height: 36)
+            .padding(.top, isFloating ? 0 : 5)
+            .frame(height: isFloating ? 20 : 36)
         }
     }
 
@@ -238,38 +442,38 @@ struct MusicControlsView: View {
     }
 
     @ViewBuilder
-    private func slotView(for slot: MusicControlButton) -> some View {
+    private func slotView(for slot: MusicControlButton, iconSize: CGFloat? = nil) -> some View {
         switch slot {
         case .shuffle:
-            HoverButton(icon: "shuffle", iconColor: musicManager.isShuffled ? .red : .primary, scale: .medium) {
+            HoverButton(icon: "shuffle", iconColor: musicManager.isShuffled ? .red : .primary, scale: .medium, iconSize: iconSize) {
                 MusicManager.shared.toggleShuffle()
             }
         case .previous:
-            HoverButton(icon: "backward.fill", scale: .medium) {
+            HoverButton(icon: "backward.fill", scale: .medium, iconSize: iconSize) {
                 MusicManager.shared.previousTrack()
             }
         case .playPause:
-            HoverButton(icon: musicManager.isPlaying ? "pause.fill" : "play.fill", scale: .large) {
+            HoverButton(icon: musicManager.isPlaying ? "pause.fill" : "play.fill", scale: .large, iconSize: iconSize) {
                 MusicManager.shared.togglePlay()
             }
         case .next:
-            HoverButton(icon: "forward.fill", scale: .medium) {
+            HoverButton(icon: "forward.fill", scale: .medium, iconSize: iconSize) {
                 MusicManager.shared.nextTrack()
             }
         case .repeatMode:
-            HoverButton(icon: repeatIcon, iconColor: repeatIconColor, scale: .medium) {
+            HoverButton(icon: repeatIcon, iconColor: repeatIconColor, scale: .medium, iconSize: iconSize) {
                 MusicManager.shared.toggleRepeat()
             }
         case .volume:
             VolumeControlView()
         case .favorite:
-            FavoriteControlButton()
+            FavoriteControlButton(iconSize: iconSize)
         case .goBackward:
-            HoverButton(icon: "gobackward.15", scale: .medium) {
+            HoverButton(icon: "gobackward.15", scale: .medium, iconSize: iconSize) {
                 MusicManager.shared.skip(seconds: -15)
             }
         case .goForward:
-            HoverButton(icon: "goforward.15", scale: .medium) {
+            HoverButton(icon: "goforward.15", scale: .medium, iconSize: iconSize) {
                 MusicManager.shared.skip(seconds: 15)
             }
         case .none:
@@ -300,9 +504,10 @@ struct MusicControlsView: View {
 
 struct FavoriteControlButton: View {
     @ObservedObject var musicManager = MusicManager.shared
+    var iconSize: CGFloat? = nil
 
     var body: some View {
-        HoverButton(icon: iconName, iconColor: iconColor, scale: .medium) {
+        HoverButton(icon: iconName, iconColor: iconColor, scale: .medium, iconSize: iconSize) {
             MusicManager.shared.toggleFavoriteTrack()
         }
         .disabled(!musicManager.canFavoriteTrack)
@@ -345,7 +550,7 @@ struct VolumeControlView: View {
                 }
             }) {
                 Image(systemName: volumeIcon)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundColor(musicManager.volumeControlSupported ? .white : .gray)
             }
             .buttonStyle(PlainButtonStyle())
@@ -432,7 +637,7 @@ struct NotchHomeView: View {
             }
         }
         // simplified: use a straightforward opacity transition
-        .transition(.opacity)
+        .transition(vm.isFloatingIsland ? .identity : .opacity)
     }
 
     private var shouldShowCamera: Bool {
@@ -461,8 +666,9 @@ struct NotchHomeView: View {
                     .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.76, blendDuration: 0), value: shouldShowCamera)
             }
         }
-        .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)), removal: .opacity))
-        .blur(radius: vm.notchState == .closed ? 30 : 0)
+        .transition(vm.isFloatingIsland ? .identity :
+            .asymmetric(insertion: .opacity.combined(with: .move(edge: .top)), removal: .opacity))
+        .blur(radius: !vm.isFloatingIsland && vm.notchState == .closed ? 30 : 0)
     }
 }
 
@@ -477,39 +683,70 @@ struct MusicSliderView: View {
     let elapsedTime: Double
     let playbackRate: Double
     let isPlaying: Bool
+    var isFloating = false
     var onValueChange: (Double) -> Void
 
 
     var body: some View {
-        VStack {
-            CustomSlider(
-                value: $sliderValue,
-                range: 0...duration,
-                color: Defaults[.sliderColor] == SliderColorEnum.albumArt
-                    ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.8)
-                    : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
-                dragging: $dragging,
-                lastDragged: $lastDragged,
-                onValueChange: onValueChange
-            )
-            .frame(height: 10, alignment: .center)
-
-            HStack {
-                Text(timeString(from: sliderValue))
-                Spacer()
-                Text(timeString(from: duration))
+        Group {
+            if isFloating {
+                floatingPlaybackProgress
+            } else {
+                VStack {
+                    playbackTrack
+                    HStack {
+                        Text(timeString(from: sliderValue))
+                        Spacer()
+                        Text(timeString(from: duration))
+                    }
+                    .fontWeight(.medium)
+                    .foregroundColor(
+                        Defaults[.playerColorTinting]
+                            ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.6) : .gray
+                    )
+                    .font(.caption)
+                }
             }
-            .fontWeight(.medium)
-            .foregroundColor(
-                Defaults[.playerColorTinting]
-                    ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.6) : .gray
-            )
-            .font(.caption)
         }
         .onChange(of: currentDate) {
            guard !dragging, timestampDate.timeIntervalSince(lastDragged) > -1 else { return }
             sliderValue = MusicManager.shared.estimatedPlaybackPosition(at: currentDate)
         }
+    }
+
+    private var floatingPlaybackProgress: some View {
+        HStack(spacing: 8) {
+            Text(timeString(from: sliderValue))
+                .frame(minWidth: 30, alignment: .leading)
+            playbackTrack
+            if Defaults[.showTotalDuration] {
+                Text(timeString(from: duration))
+                    .frame(minWidth: 36, alignment: .trailing)
+            } else {
+                Text("−\(timeString(from: max(0, duration - sliderValue)))")
+                    .frame(minWidth: 36, alignment: .trailing)
+            }
+        }
+        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+        .foregroundStyle(
+            Defaults[.playerColorTinting]
+                ? Color(nsColor: color.blended(withFraction: 0.45, of: .white) ?? color) : .white.opacity(0.55)
+        )
+    }
+
+    private var playbackTrack: some View {
+        CustomSlider(
+            value: $sliderValue,
+            range: 0...duration,
+            color: Defaults[.sliderColor] == SliderColorEnum.albumArt
+                ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.8)
+                : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
+            dragging: $dragging,
+            lastDragged: $lastDragged,
+            onValueChange: onValueChange,
+            compactTrack: isFloating
+        )
+        .frame(height: 12, alignment: .center)
     }
 
     func timeString(from seconds: Double) -> String {
@@ -534,11 +771,26 @@ struct CustomSlider: View {
     @Binding var lastDragged: Date
     var onValueChange: ((Double) -> Void)?
     var onDragChange: ((Double) -> Void)?
+    var compactTrack = false
+
+    /// The floating island track fades in from the left; other tracks keep the flat fill.
+    private var filledTrackStyle: AnyShapeStyle {
+        if compactTrack && Defaults[.floatingProgressGradient] {
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [color.opacity(0.45), color],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+        }
+        return AnyShapeStyle(color)
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            let height = CGFloat(dragging ? 9 : 5)
+            let height: CGFloat = compactTrack ? (dragging ? 11 : 9) : (dragging ? 9 : 5)
             let rangeSpan = range.upperBound - range.lowerBound
 
             let progress = rangeSpan == .zero ? 0 : (value - range.lowerBound) / rangeSpan
@@ -550,11 +802,12 @@ struct CustomSlider: View {
                     .frame(height: height)
 
                 Rectangle()
-                    .fill(color)
+                    .fill(filledTrackStyle)
                     .frame(width: filledTrackWidth, height: height)
+                    .conditionalModifier(compactTrack) { $0.clipShape(Capsule()) }
             }
             .cornerRadius(height / 2)
-            .frame(height: 10)
+            .frame(height: 12)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)

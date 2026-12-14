@@ -10,21 +10,23 @@ import AppKit
 
 struct ShelfView: View {
     @EnvironmentObject var vm: BoringViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject var tvm = ShelfStateViewModel.shared
     @StateObject var selection = ShelfSelectionModel.shared
     @StateObject private var quickLookService = QuickLookService()
     private let spacing: CGFloat = 8
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             FileShareView()
-                .aspectRatio(1, contentMode: .fit)
+                .frame(width: 96, height: 96)
                 .environmentObject(vm)
             panel
                 .onDrop(of: [.fileURL, .url, .utf8PlainText, .plainText, .data], isTargeted: $vm.dragDetectorTargeting) { providers in
                     handleDrop(providers: providers)
                 }
         }
+        .padding(.vertical, 8)
         // Bind Quick Look to shelf selection
         .onChange(of: selection.selectedIDs) {
             updateQuickLookSelection()
@@ -59,20 +61,24 @@ struct ShelfView: View {
     }
 
     var panel: some View {
-        RoundedRectangle(cornerRadius: 16)
-            .stroke(
-                vm.dragDetectorTargeting
-                    ? Color.accentColor.opacity(0.9)
-                    : Color.white.opacity(0.1),
-                style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [10])
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .fill(Color.white.opacity(0.04))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(
+                        vm.dragDetectorTargeting
+                            ? Color.accentColor.opacity(0.7)
+                            : Color.white.opacity(0.12),
+                        lineWidth: vm.dragDetectorTargeting ? 2 : 1.5
+                    )
             )
             .overlay {
                 content
-                    .padding()
+                    .padding(10)
             }
-            .transaction { transaction in
-                transaction.animation = vm.animation
-            }
+            // Only the drag highlight animates, and only briefly: the bouncy spring this panel used
+            // before made every state change inside it bounce.
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: vm.dragDetectorTargeting)
             .contentShape(Rectangle())
             .onTapGesture { selection.clear() }
     }
@@ -80,17 +86,16 @@ struct ShelfView: View {
     var content: some View {
         Group {
             if tvm.isEmpty {
-                VStack(spacing: 10) {
+                VStack(spacing: 6) {
                     Image(systemName: "tray.and.arrow.down")
                         .symbolVariant(.fill)
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(.white, .gray)
-                        .imageScale(.large)
-                    
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+
                     Text("Drop files here")
                         .foregroundStyle(.gray)
-                        .font(.system(.title3, design: .rounded))
-                        .fontWeight(.medium)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
                 }
             } else {
                 ScrollView(.horizontal) {

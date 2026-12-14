@@ -1,0 +1,6 @@
+BORING_NOTCH_SIGNING_IDENTITY = -
+BORING_NOTCH_SIGNING_STYLE = Automatic
+BORING_NOTCH_DEVELOPMENT_TEAM =
+
+// A local signing identity preserves macOS privacy grants across local rebuilds.
+#include? "LocalSigning.xcconfig"

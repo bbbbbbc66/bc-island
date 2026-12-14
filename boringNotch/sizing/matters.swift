@@ -17,8 +17,24 @@ let openNotchSize: CGSize = .init(width: 640, height: 190)
 let windowSize: CGSize = .init(width: openNotchSize.width, height: openNotchSize.height + shadowPadding)
 let cornerRadiusInsets: (opened: (top: CGFloat, bottom: CGFloat), closed: (top: CGFloat, bottom: CGFloat)) = (opened: (top: 19, bottom: 24), closed: (top: 6, bottom: 14))
 
+// A real hardware notch keeps the original panel and screen-edge alignment.
+@MainActor func usesFloatingIsland(on screen: NSScreen?) -> Bool {
+    guard let screen else { return false }
+    return screen.safeAreaInsets.top <= 0
+}
+
+@MainActor func notchPanelTop(on screen: NSScreen) -> CGFloat {
+    usesFloatingIsland(on: screen) ? screen.visibleFrame.maxY - 8 : screen.frame.maxY
+}
+
+// Closed pill length: 120% of the previous 125 pt. The slider range is scaled by the same factor so
+// the setting keeps its old proportions (previously 100...158).
+let floatingMusicPillWidth: CGFloat = 150
+let floatingIslandWidthRange: ClosedRange<CGFloat> = 120...190
+let floatingIslandHeightRange: ClosedRange<CGFloat> = 36...52
+
 enum MusicPlayerImageSizes {
-    static let cornerRadiusInset: (opened: CGFloat, closed: CGFloat) = (opened: 13.0, closed: 4.0)
+    static let cornerRadiusInset: (opened: CGFloat, closed: CGFloat) = (opened: 17.0, closed: 6.0)
     static let size = (opened: CGSize(width: 90, height: 90), closed: CGSize(width: 20, height: 20))
 }
 
@@ -67,10 +83,15 @@ enum MusicPlayerImageSizes {
             }
         } else {
             // This is a display WITHOUT a notch - use non-notch height settings
+            notchWidth = min(max(Defaults[.floatingIslandWidth], floatingIslandWidthRange.lowerBound),
+                             floatingIslandWidthRange.upperBound)
             notchHeight = Defaults[.nonNotchHeight]
             if Defaults[.nonNotchHeightMode] == .matchMenuBar {
                 notchHeight = screen.frame.maxY - screen.visibleFrame.maxY
+            } else {
+                notchHeight = min(notchHeight, floatingIslandHeightRange.upperBound)
             }
+            notchHeight = max(floatingIslandHeightRange.lowerBound, notchHeight)
         }
     }
 
