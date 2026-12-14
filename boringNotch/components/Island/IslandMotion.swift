@@ -43,6 +43,16 @@ struct IslandMotionGeometry: Equatable {
         self.bottomRadius = bottomRadius
     }
 
+    static func closedSize(_ baseSize: CGSize, isIdle: Bool, referenceDisplayWidth: CGFloat? = nil) -> CGSize {
+        guard isIdle else { return baseSize }
+        if let referenceDisplayWidth {
+            // The reference capsule measures about 38 × 14 pixels on a 722-pixel display.
+            let scale = referenceDisplayWidth / 722
+            return CGSize(width: 38 * scale, height: baseSize.height > 0 ? 14 * scale : 0)
+        }
+        return CGSize(width: baseSize.width * 0.40, height: baseSize.height * 0.72)
+    }
+
     func layout(in canvas: CGSize, top: CGFloat = 0) -> IslandMotionLayout {
         // The main island stays centred on the canvas, never on the combined row.
         let w = max(0, min(width, canvas.width))

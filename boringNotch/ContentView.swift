@@ -8,6 +8,7 @@
 
 import AVFoundation
 import Combine
+import CoreGraphics
 import Defaults
 import KeyboardShortcuts
 import SwiftUI
@@ -200,7 +201,7 @@ struct ContentView: View {
     private var islandVisibleHeight: CGFloat {
         vm.notchState == .open
             ? (floatingMusicPanelSize?.height ?? openNotchSize.height)
-            : vm.effectiveClosedNotchHeight
+            : floatingClosedSize.height
     }
 
     private var showsFloatingMusicPlayer: Bool {
@@ -241,10 +242,26 @@ struct ContentView: View {
         return CGSize(width: (floatingActivityContentWidth ?? 350) + 2 * (inset + 12), height: 156)
     }
 
-    private var hidesFloatingIdlePill: Bool {
-        visibleCodexActivity == nil && vm.isFloatingIsland && vm.notchState == .closed && !floatingIslandShowIdle && !isHovering
-            && !musicManager.isPlaying && musicManager.isPlayerIdle && !coordinator.helloAnimationRunning
+    private var isFloatingIdle: Bool {
+        vm.isFloatingIsland && vm.notchState == .closed
+            && !showsFloatingMusicSummary && !showsFloatingTimerPill && visibleCodexActivity == nil
+            && noticeCenter.current == nil && !showsVolumeHUD && !coordinator.helloAnimationRunning
             && !coordinator.expandingView.show && !coordinator.sneakPeek.show
+    }
+
+    private var hidesFloatingIdlePill: Bool {
+        isFloatingIdle && !floatingIslandShowIdle && !isHovering
+    }
+
+    private var floatingClosedSize: CGSize {
+        let baseSize = CGSize(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
+        guard isFloatingIdle else { return baseSize }
+
+        let screen = vm.screenUUID.flatMap { NSScreen.screen(withUUID: $0) } ?? NSScreen.main
+        let displayID = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        let isBuiltIn = displayID.map { CGDisplayIsBuiltin($0.uint32Value) != 0 } ?? false
+        return IslandMotionGeometry.closedSize(baseSize, isIdle: true,
+                                               referenceDisplayWidth: isBuiltIn ? screen?.frame.width : nil)
     }
 
     private var floatingOutline: (color: Color, width: CGFloat)? {
@@ -298,8 +315,8 @@ struct ContentView: View {
 
     /// Target geometry of the floating island. Only this drives the shape animation.
     private var motionGeometry: IslandMotionGeometry {
-        let closedWidth = vm.closedNotchSize.width
-        let closedHeight = vm.effectiveClosedNotchHeight
+        let closedWidth = floatingClosedSize.width
+        let closedHeight = floatingClosedSize.height
         let isOpen = vm.notchState == .open
         let openSize = floatingMusicPanelSize ?? openNotchSize
         let paired = sideCapsuleWidth > 0
@@ -318,8 +335,7 @@ struct ContentView: View {
     /// Content box of the island. Not animated: the animated outline reveals it, exactly like the
     /// previous shape-based layout did.
     private var motionContentSize: CGSize {
-        floatingMusicPanelSize
-            ?? CGSize(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
+        floatingMusicPanelSize ?? floatingClosedSize
     }
 
     private var motionShapeStyle: IslandMotionShapeStyle {
@@ -438,7 +454,7 @@ struct ContentView: View {
                 // The probe reports the content box; the visible island is a subset of it.
                 let width = vm.notchState == .open
                     ? (floatingMusicPanelSize?.width ?? rect.width)
-                    : vm.closedNotchSize.width
+                    : geometry.width
                 let height = islandVisibleHeight
                 IslandHitRegions.shared.setMain(
                     CGRect(x: rect.midX - width / 2,
@@ -498,17 +514,23 @@ struct ContentView: View {
     }
 
     private func codexCapsule(_ activity: CodexIslandActivity.Activity, isSecondary: Bool) -> some View {
-        let working = activity.phase == .working
+        let animating = activity.phase == .working && !reduceMotion
         let state = activity.phase.label
 
         return Button {
             activity.open()
         } label: {
-            HStack(spacing: 5) {
-                codexLogo(rotating: working && !reduceMotion)
-                Text(state)
-                    .minimumScaleFactor(0.85)
-                    .lineLimit(1)
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animating)) { timeline in
+                let seconds = timeline.date.timeIntervalSinceReferenceDate
+                let rotation = animating ? seconds.truncatingRemainder(dividingBy: 4) * 90 : 0
+                let shine = animating && !isSecondary
+                    ? min(1, seconds.truncatingRemainder(dividingBy: 3) / 1.2)
+                    : nil
+                HStack(spacing: 5) {
+                    codexLogo(rotation: rotation)
+                    if !isSecondary { Spacer(minLength: 6) }
+                    codexStatusLabel(state, shine: shine)
+                }
             }
             .font(.system(size: 11, weight: .bold))
             .foregroundStyle(activity.phase.waiting ? Color(red: 1, green: 0.81, blue: 0.42) : .white)
@@ -535,19 +557,37 @@ struct ContentView: View {
         }
     }
 
-    private func codexLogo(rotating: Bool) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !rotating)) { timeline in
-            let seconds = timeline.date.timeIntervalSinceReferenceDate
-            let angle = rotating ? seconds.truncatingRemainder(dividingBy: 4) * 90 : 0
-            Image("codexActivityLogo")
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 27, height: 27)
-                .frame(width: 18, height: 18)
-                .clipShape(Circle())
-                .rotationEffect(.degrees(angle))
-                .accessibilityHidden(true)
+    @ViewBuilder
+    private func codexStatusLabel(_ state: String, shine: Double?) -> some View {
+        let label = Text(state).minimumScaleFactor(0.85).lineLimit(1)
+        if let shine {
+            label.foregroundStyle(.white.opacity(0.83))
+                .overlay {
+                    GeometryReader { geometry in
+                        let band = geometry.size.width * 0.65
+                        LinearGradient(colors: [.clear, Color(red: 0.93, green: 0.96, blue: 1), .clear],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: band)
+                            .offset(x: (geometry.size.width + band) * shine - band)
+                    }
+                    .mask { label.foregroundStyle(.white) }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+        } else {
+            label
         }
+    }
+
+    private func codexLogo(rotation: Double) -> some View {
+        Image("codexActivityLogo")
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 27, height: 27)
+            .frame(width: 18, height: 18)
+            .clipShape(Circle())
+            .rotationEffect(.degrees(rotation))
+            .accessibilityHidden(true)
     }
 
     /// Real-notch island: the original shape-driven layout is untouched.
@@ -757,7 +797,8 @@ struct ContentView: View {
                            }
                        } else {
                            let inset = vm.isFloatingIsland ? 2 * cornerRadiusInsets.closed.bottom : 20
-                           Rectangle().fill(.clear).frame(width: vm.closedNotchSize.width - inset, height: vm.effectiveClosedNotchHeight)
+                           Rectangle().fill(.clear)
+                               .frame(width: max(0, floatingClosedSize.width - inset), height: floatingClosedSize.height)
                        }
 
                       if coordinator.sneakPeek.show {
@@ -839,8 +880,8 @@ struct ContentView: View {
     func BoringFaceAnimation() -> some View {
         if vm.isFloatingIsland {
             MinimalFaceFeatures()
-                .frame(width: vm.closedNotchSize.width - 2 * cornerRadiusInsets.closed.bottom,
-                       height: vm.effectiveClosedNotchHeight)
+                .frame(width: max(0, floatingClosedSize.width - 2 * cornerRadiusInsets.closed.bottom),
+                       height: floatingClosedSize.height)
         } else {
             HStack {
                 HStack {
@@ -869,9 +910,12 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Image(systemName: "timer")
                     .font(.system(size: 13, weight: .bold, design: .rounded))
+                Spacer(minLength: 6)
                 Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(.white)
             .frame(width: vm.closedNotchSize.width - 2 * cornerRadiusInsets.closed.bottom,

@@ -2,9 +2,29 @@
   <br>
   <a href="http://theboring.name"><img src="https://framerusercontent.com/images/RFK4vs0kn8pRMuOO58JeyoemXA.png?scale-down-to=256" alt="Boring Notch" width="150"></a>
   <br>
-  Boring Notch
+  Boring Notch (Modified Fork)
   <br>
 </h1>
+
+> **说明 / Notice**: 本仓库是基于开源项目 **[TheBoredTeam/boring.notch](https://github.com/TheBoredTeam/boring.notch)** 二次修改的衍生版本（Modified in December 2026），保留原项目全部版权声明，并继续遵循 **GNU General Public License v3.0 (GPL-3.0)** 开源协议发布。详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_LICENSES](./THIRD_PARTY_LICENSES)。
+
+This project is a modified version of [boring.notch](https://github.com/TheBoredTeam/boring.notch) by TheBoredTeam. Changes in this fork: redesigned settings UI, Dynamic Island states for music / calendar / timer / file shelf, and a Codex status view. Licensed under GPL-3.0, see LICENSE.
+
+### 基于 `TheBoredTeam/boring.notch` 的主要修改内容
+
+- **无刘海屏浮岛形态与连续动效**：新增胶囊（Capsule）与模拟刘海（Simulated Notch）形态、多种描边模式（自动/常规/紧凑/带色/关闭）、空闲隐藏开关与宽高微调，引入连续弹簧插值动效（`IslandMotion`）及双岛 / 副岛容器（`IslandExtras`）。
+- **媒体播放与 QQ 音乐适配**：支持 macOS 14.2+ Core Audio 按进程音频采集的 QQ 音乐实时波形（`QQMusicWaveform`）；新增浮岛播放器显示总时长、隐藏歌手名、长标题滚动、封面反光、暂停淡化与灰度封面、渐变进度条，以及按 Bundle ID 排除媒体来源。
+- **系统提示、音量 HUD 与耳机连接提示**：新增统一短提示中心（`IslandNoticeCenter`，覆盖电源接入/低电量阈值提醒、音频输出切换、日历临近提醒）、分体式音量胶囊 HUD（`VolumeHUD`），以及 AirPods 蓝牙电量与连接提示（可选预渲染帧序列与 SF Symbol 回退）。
+- **灵动岛扩展活动与手势交互**：新增内置计时器（`IslandTimer`）、Codex CLI 状态与用量监控面板（`CodexIslandPanel` + XPC Helper `CodexUsageReader`）、锁屏/解锁提示音（`lock-click.wav`），以及双指手势在展开浮岛活动间轮换与关闭手势优化。
+- **设置界面整理与本地构建配置**：按功能模块重新归类排版设置页；新增 `Configuration/Signing.xcconfig`（支持通过被 `.gitignore` 忽略的 `Configuration/LocalSigning.xcconfig` 配置本机签名）。
+
+### 开源协议 / License
+
+本项目基于 **TheBoredTeam/boring.notch** 修改，整体继续采用 **GNU General Public License v3.0 ([GPL-3.0](./LICENSE))** 协议开源。第三方组件及素材许可声明见 [THIRD_PARTY_LICENSES](./THIRD_PARTY_LICENSES)。
+
+---
+
+*以下为原项目 [TheBoredTeam/boring.notch](https://github.com/TheBoredTeam/boring.notch) 说明文档（文内官方安装包与 Homebrew 命令指向原版发布）：*
 
 
 <p align="center">
@@ -189,7 +209,7 @@ We would like to express our gratitude to the authors and maintainers of the ope
 - **[MediaRemoteAdapter](https://github.com/ungive/mediaremote-adapter)** –  An open-source project that allowed us to use the Now Playing source in macOS 15.4+
 - **[NotchDrop](https://github.com/Lakr233/NotchDrop)** – An open-source project that has been instrumental in developing the first version of the "Shelf" feature in Boring Notch.
 
-For a full list of licenses and attributions, please see the [Third-Party Licenses](./THIRD_PARTY_LICENSES.md) file.
+For a full list of licenses and attributions, please see the [Third-Party Licenses](./THIRD_PARTY_LICENSES) file, and the main project license in [LICENSE](./LICENSE) (GPL-3.0).
 
 ### Icon credits: [@maxtron95](https://github.com/maxtron95)
 ### Website credits: [@himanshhhhuv](https://github.com/himanshhhhuv)
