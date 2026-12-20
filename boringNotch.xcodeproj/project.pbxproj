@@ -94,6 +94,7 @@
 		B0541C0814724BD785F43552 /* CodexIslandPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0541C0914724BD785F43552 /* CodexIslandPanel.swift */; };
 		B0541C0A14724BD785F43552 /* CodexUsageWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0541C0B14724BD785F43552 /* CodexUsageWindow.swift */; };
 		A10000082EC7E94000F841DB /* IslandMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000072EC7E94000F841DB /* IslandMotion.swift */; };
+		A10000122EC7E94000F841DB /* LiquidGlassBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000112EC7E94000F841DB /* LiquidGlassBackdrop.swift */; };
 		A100000A2EC7E94000F841DB /* AirPodsCaseSequence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000092EC7E94000F841DB /* AirPodsCaseSequence.swift */; };
 		A100000E2EC7E94000F841DB /* VolumeHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000D2EC7E94000F841DB /* VolumeHUD.swift */; };
 		A100000C2EC7E94000F841DB /* AirPodsCaseSequence in Resources */ = {isa = PBXBuildFile; fileRef = A100000B2EC7E94000F841DB /* AirPodsCaseSequence */; };
@@ -273,6 +274,7 @@
 		B0541C0914724BD785F43552 /* CodexIslandPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexIslandPanel.swift; sourceTree = "<group>"; };
 		B0541C0B14724BD785F43552 /* CodexUsageWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CodexUsageWindow.swift; path = BoringNotchXPCHelper/CodexUsageWindow.swift; sourceTree = SOURCE_ROOT; };
 		A10000072EC7E94000F841DB /* IslandMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IslandMotion.swift; sourceTree = "<group>"; };
+		A10000112EC7E94000F841DB /* LiquidGlassBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassBackdrop.swift; sourceTree = "<group>"; };
 		A10000092EC7E94000F841DB /* AirPodsCaseSequence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPodsCaseSequence.swift; sourceTree = "<group>"; };
 		A100000D2EC7E94000F841DB /* VolumeHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeHUD.swift; sourceTree = "<group>"; };
 		A100000B2EC7E94000F841DB /* AirPodsCaseSequence */ = {isa = PBXFileReference; lastKnownFileType = folder; path = AirPodsCaseSequence; sourceTree = "<group>"; };
@@ -576,6 +578,7 @@
 				B0541C0914724BD785F43552 /* CodexIslandPanel.swift */,
 				B0541C0B14724BD785F43552 /* CodexUsageWindow.swift */,
 				A10000072EC7E94000F841DB /* IslandMotion.swift */,
+				A10000112EC7E94000F841DB /* LiquidGlassBackdrop.swift */,
 				A10000092EC7E94000F841DB /* AirPodsCaseSequence.swift */,
 				A100000D2EC7E94000F841DB /* VolumeHUD.swift */,
 			);
@@ -962,6 +965,7 @@
 				B0541C0814724BD785F43552 /* CodexIslandPanel.swift in Sources */,
 				B0541C0A14724BD785F43552 /* CodexUsageWindow.swift in Sources */,
 				A10000082EC7E94000F841DB /* IslandMotion.swift in Sources */,
+				A10000122EC7E94000F841DB /* LiquidGlassBackdrop.swift in Sources */,
 				A100000A2EC7E94000F841DB /* AirPodsCaseSequence.swift in Sources */,
 				A100000E2EC7E94000F841DB /* VolumeHUD.swift in Sources */,
 				5955950D2E900ED800C66711 /* ApplicationRelauncher.swift in Sources */,

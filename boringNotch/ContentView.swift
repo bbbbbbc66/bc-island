@@ -16,6 +16,13 @@ import SwiftUIIntrospect
 
 @MainActor
 struct ContentView: View {
+    /// The Codex side capsule is icon-only, so it stays compact while matching the main
+    /// capsule's height and centre line.
+    private var codexSideCapsuleWidth: CGFloat {
+        let height = floatingClosedSize.height
+        return (height > 1 ? height : 28) * (45 / 36.67)
+    }
+
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var webcamManager = WebcamManager.shared
 
@@ -53,6 +60,11 @@ struct ContentView: View {
     @State private var floatingSwipeStart: NotchState?
     @State private var activitySwapTask: Task<Void, Never>?
 
+    /// Lock-screen indicator geometry: rest at the resident closed-island size, briefly
+    /// expand to the legacy lock capsule length when unlocking, then settle back.
+    @State private var lockIslandExpanded = false
+    @State private var lockIslandSettleTask: Task<Void, Never>?
+
     @State private var haptics: Bool = false
 
     @Namespace var albumArtNamespace
@@ -73,6 +85,8 @@ struct ContentView: View {
     private let openAnimation = Animation.spring(response: 0.42, dampingFraction: 0.8, blendDuration: 0)
     private let floatingOpenAnimation = Animation.spring(response: 0.54, dampingFraction: 0.94)
     private let floatingCloseAnimation = Animation.spring(response: 0.48, dampingFraction: 1)
+    private let lockExpandAnimation = Animation.spring(response: 0.32, dampingFraction: 0.82)
+    private let lockCollapseAnimation = Animation.spring(response: 0.42, dampingFraction: 0.9)
 
     private let extendedHoverPadding: CGFloat = 30
     private let zeroHeightHoverPadding: CGFloat = 10
@@ -125,11 +139,15 @@ struct ContentView: View {
         return 350
     }
 
-    private var showsFloatingMusicSummary: Bool {
-        vm.isFloatingIsland && vm.notchState == .closed && !vm.hideOnClosed
+    private var hasFloatingMusicActivity: Bool {
+        vm.isFloatingIsland && !vm.hideOnClosed
             && coordinator.musicLiveActivityEnabled
             && (musicManager.isPlaying || !musicManager.isPlayerIdle)
             && !musicManager.isCurrentSourceExcluded
+    }
+
+    private var showsFloatingMusicSummary: Bool {
+        hasFloatingMusicActivity && vm.notchState == .closed
             && (!coordinator.expandingView.show || coordinator.expandingView.type == .music)
     }
 
@@ -178,9 +196,7 @@ struct ContentView: View {
     /// never resizes the capsule.
     private var liveSideWidth: CGFloat {
         if showsVolumeHUD { return VolumeHUDCapsule.capsuleWidth }
-        if let activity = secondaryCodexActivity {
-            return activity.phase.waiting ? 106 : IslandSecondaryCapsule.capsuleWidth
-        }
+        if secondaryCodexActivity != nil { return codexSideCapsuleWidth }
         if showsSecondaryIsland || secondaryCalendarEvent != nil { return IslandSecondaryCapsule.capsuleWidth }
         return 0
     }
@@ -253,15 +269,45 @@ struct ContentView: View {
         isFloatingIdle && !floatingIslandShowIdle && !isHovering
     }
 
-    private var floatingClosedSize: CGSize {
+    private var floatingIdleSize: CGSize {
         let baseSize = CGSize(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
-        guard isFloatingIdle else { return baseSize }
-
         let screen = vm.screenUUID.flatMap { NSScreen.screen(withUUID: $0) } ?? NSScreen.main
         let displayID = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let isBuiltIn = displayID.map { CGDisplayIsBuiltin($0.uint32Value) != 0 } ?? false
         return IslandMotionGeometry.closedSize(baseSize, isIdle: true,
                                                referenceDisplayWidth: isBuiltIn ? screen?.frame.width : nil)
+    }
+
+    /// Every floating closed activity shares the music pill's compact footprint. The
+    /// first-launch greeting is an intro animation rather than an activity, so it keeps the
+    /// original geometry.
+    private var hasFloatingCompactActivity: Bool {
+        guard !coordinator.helloAnimationRunning else { return false }
+        return hasFloatingMusicActivity
+            || timerManager.timer.isActive
+            || visibleCodexActivity != nil
+            || noticeCenter.current != nil
+            || showsVolumeHUD
+    }
+
+    private var floatingCompactActivitySize: CGSize {
+        IslandMotionGeometry.compactActivitySize(relativeTo: floatingIdleSize)
+    }
+
+    /// Whether the compact music pill owns the closed main island.
+    private var rendersFloatingMusicPill: Bool {
+        vm.notchState == .closed && showsFloatingMusicPill && noticeCenter.current == nil
+    }
+
+    private var floatingClosedSize: CGSize {
+        let baseSize = CGSize(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
+        guard vm.isFloatingIsland else { return baseSize }
+
+        // The geometry also uses this height as the closed anchor for the paired side pill. Keep
+        // it stable while the main pill is open so a split side does not shift during the spring.
+        if vm.notchState == .closed && isFloatingIdle { return floatingIdleSize }
+        if hasFloatingCompactActivity { return floatingCompactActivitySize }
+        return baseSize
     }
 
     private var floatingOutline: (color: Color, width: CGFloat)? {
@@ -279,7 +325,7 @@ struct ContentView: View {
             return (color.opacity(highContrast ? 0.95 : 0.62), width)
         }
         let opacity = floatingIslandOutline == .regular ? 0.23 : 0.09
-        return (.white.opacity(highContrast ? 0.72 : opacity), width)
+        return ((usesLightGlass ? Color.black : .white).opacity(highContrast ? 0.72 : opacity), width)
     }
 
     private var computedChinWidth: CGFloat {
@@ -305,10 +351,18 @@ struct ContentView: View {
         return chinWidth
     }
 
+    private var floatingClosedContentInset: CGFloat {
+        max(3, min(8, floatingClosedSize.height * 0.15))
+    }
+
     /// Horizontal inset applied around the island content.
     private var horizontalContentInset: CGFloat {
         if vm.notchState == .open {
             return Defaults[.cornerRadiusScaling] ? cornerRadiusInsets.opened.top : cornerRadiusInsets.opened.bottom
+        }
+        if rendersFloatingMusicPill { return 0 }
+        if vm.isFloatingIsland && !isFloatingIdle {
+            return floatingClosedContentInset
         }
         return cornerRadiusInsets.closed.bottom
     }
@@ -325,8 +379,11 @@ struct ContentView: View {
             height: isOpen ? openSize.height : closedHeight,
             radius: isOpen ? 34 : closedHeight / 2,
             sideWidth: paired ? sideCapsuleWidth : 0,
-            sideHeight: paired ? max(closedHeight, 28) : 0,
+            // Every side capsule matches the main capsule's current compact height. The 28 pt
+            // fallback only applies when the main pill has no closed height.
+            sideHeight: paired ? (closedHeight > 1 ? closedHeight : 28) : 0,
             gap: paired ? 8 : -12,
+            compactAnchorHeight: closedHeight > 1 ? closedHeight : 28,
             topRadius: isOpen ? cornerRadiusInsets.opened.top : cornerRadiusInsets.closed.top,
             bottomRadius: isOpen ? cornerRadiusInsets.opened.bottom : cornerRadiusInsets.closed.bottom
         )
@@ -435,6 +492,11 @@ struct ContentView: View {
     }
 
     /// Floating (no-notch) island: one animated surface owns the outline, the clip and the side pill.
+    private var usesLightGlass: Bool {
+        vm.notchState == .open && (coordinator.currentView == .codex ||
+            (showsFloatingMusicPlayer && !Defaults[.showCalendar]))
+    }
+
     private var floatingMotionIsland: some View {
         let geometry = motionGeometry
         return IslandMotionSurface(
@@ -444,9 +506,12 @@ struct ContentView: View {
             mainContentSize: motionContentSize,
             shapeStyle: motionShapeStyle,
             fillsBackground: !hidesFloatingIdlePill,
+            liquidGlass: vm.isFloatingIsland && vm.notchState == .open,
+            liquidGlassPrewarm: vm.isFloatingIsland && isHovering && vm.notchState == .closed,
+            screenUUID: vm.screenUUID,
             outline: floatingOutline,
             shadow: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow] && !hidesFloatingIdlePill)
-                ? (.black.opacity(showsFloatingCompactPill || showsFloatingMusicPlayer ? 0.32 : 0.7),
+                ? (.black.opacity(showsFloatingCompactPill || showsFloatingMusicPlayer ? 0.23 : 0.38),
                    Defaults[.cornerRadiusScaling] ? 6 : 4)
                 : nil,
             sideFade: sideFade,
@@ -483,6 +548,7 @@ struct ContentView: View {
                 }
             }
         )
+        .environment(\.colorScheme, usesLightGlass ? .light : .dark)
         .modifier(IslandMotionPolicy(
             geometry: geometry,
             animation: vm.notchState == .open ? floatingOpenAnimation : floatingCloseAnimation
@@ -513,6 +579,13 @@ struct ContentView: View {
         .background(ScreenRectProbe { IslandHitRegions.shared.setSecondary($0) })
     }
 
+    private var showsMainCodexPill: Bool {
+        vm.notchState == .closed && visibleCodexActivity != nil && noticeCenter.current == nil
+            && !showsFloatingMusicSummary && !showsFloatingTimerPill
+    }
+
+    private var codexInset: CGFloat { floatingClosedContentInset }
+
     private func codexCapsule(_ activity: CodexIslandActivity.Activity, isSecondary: Bool) -> some View {
         let animating = activity.phase == .working && !reduceMotion
         let state = activity.phase.label
@@ -526,13 +599,15 @@ struct ContentView: View {
                 let shine = animating && !isSecondary
                     ? min(1, seconds.truncatingRemainder(dividingBy: 3) / 1.2)
                     : nil
-                HStack(spacing: 5) {
-                    codexLogo(rotation: rotation)
-                    if !isSecondary { Spacer(minLength: 6) }
-                    codexStatusLabel(state, shine: shine)
+                HStack(spacing: 0) {
+                    codexLogo(rotation: rotation, size: max(0, floatingClosedSize.height - 2 * codexInset))
+                    if !isSecondary {
+                        Spacer(minLength: 2)
+                        codexStatusLabel(state, shine: shine)
+                    }
                 }
             }
-            .font(.system(size: 11, weight: .bold))
+            .font(.system(size: 10.5, weight: .bold, design: .rounded))
             .foregroundStyle(activity.phase.waiting ? Color(red: 1, green: 0.81, blue: 0.42) : .white)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Capsule())
@@ -559,7 +634,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func codexStatusLabel(_ state: String, shine: Double?) -> some View {
-        let label = Text(state).minimumScaleFactor(0.85).lineLimit(1)
+        let label = Text(state).minimumScaleFactor(0.75).lineLimit(1)
         if let shine {
             label.foregroundStyle(.white.opacity(0.83))
                 .overlay {
@@ -579,14 +654,10 @@ struct ContentView: View {
         }
     }
 
-    private func codexLogo(rotation: Double) -> some View {
-        Image("codexActivityLogo")
-            .resizable()
-            .interpolation(.high)
-            .frame(width: 27, height: 27)
-            .frame(width: 18, height: 18)
-            .clipShape(Circle())
-            .rotationEffect(.degrees(rotation))
+    private func codexLogo(rotation: Double, size: CGFloat) -> some View {
+        ChatGPTMark()
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(rotation), anchor: .center)
             .accessibilityHidden(true)
     }
 
@@ -627,7 +698,7 @@ struct ContentView: View {
             }
             .shadow(
                 color: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow] && !hidesFloatingIdlePill)
-                    ? .black.opacity(showsFloatingCompactPill || showsFloatingMusicPlayer ? 0.32 : 0.7)
+                    ? .black.opacity(showsFloatingCompactPill || showsFloatingMusicPlayer ? 0.23 : 0.38)
                     : .clear, radius: Defaults[.cornerRadiusScaling] ? 6 : 4
             )
             .padding(
@@ -656,10 +727,51 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
+        .onChange(of: coordinator.lockIndicator) { _, newValue in
+            handleLockIndicatorChange(newValue)
+        }
+    }
+
+    private func handleLockIndicatorChange(_ indicator: BoringViewCoordinator.LockIndicator?) {
+        lockIslandSettleTask?.cancel()
+        lockIslandSettleTask = nil
+        guard indicator == .unlocked, vm.isFloatingIsland else {
+            lockIslandExpanded = false
+            return
+        }
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : lockExpandAnimation) {
+            lockIslandExpanded = true
+        }
+        lockIslandSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : lockCollapseAnimation) {
+                lockIslandExpanded = false
+            }
+        }
+    }
+
+    /// The larger capsule length the lock indicator has always used. On floating displays this is
+    /// the transient "unlocking" shape; the steady lock-screen shape matches the resident island.
+    private var expandedLockIslandSize: CGSize {
+        CGSize(width: max(100, vm.closedNotchSize.width + (vm.isFloatingIsland ? 0 : 64)),
+               height: max(26, vm.closedNotchSize.height))
+    }
+
+    private var residentLockIslandSize: CGSize {
+        vm.isFloatingIsland ? floatingClosedSize : expandedLockIslandSize
+    }
+
+    private func lockIslandSize(for indicator: BoringViewCoordinator.LockIndicator) -> CGSize {
+        guard vm.isFloatingIsland, indicator == .unlocked, lockIslandExpanded else {
+            return residentLockIslandSize
+        }
+        return expandedLockIslandSize
     }
 
     private func lockStatusIsland(_ indicator: BoringViewCoordinator.LockIndicator) -> some View {
         let locked = indicator == .locked
+        let size = lockIslandSize(for: indicator)
         let shape = vm.isFloatingIsland
             ? AnyShape(Capsule())
             : AnyShape(NotchShape(topCornerRadius: cornerRadiusInsets.closed.top,
@@ -668,8 +780,7 @@ struct ContentView: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.leading, 13)
-            .frame(width: max(100, vm.closedNotchSize.width + (vm.isFloatingIsland ? 0 : 64)),
-                   height: max(26, vm.closedNotchSize.height), alignment: .leading)
+            .frame(width: size.width, height: size.height, alignment: .leading)
             .background(.black, in: shape)
             .accessibilityLabel(locked ? "Screen locked" : "Screen unlocked")
             .allowsHitTesting(false)
@@ -786,8 +897,8 @@ struct ContentView: View {
                               .transition(.identity)
                       } else if vm.notchState == .closed, let activity = visibleCodexActivity {
                           codexCapsule(activity, isSecondary: false)
-                              .frame(width: vm.closedNotchSize.width - 2 * cornerRadiusInsets.closed.bottom,
-                                     height: vm.effectiveClosedNotchHeight)
+                              .frame(width: max(0, floatingClosedSize.width - 2 * horizontalContentInset),
+                                     height: floatingClosedSize.height)
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed && !hidesFloatingIdlePill {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
@@ -796,7 +907,7 @@ struct ContentView: View {
                                    .frame(height: max(24, vm.effectiveClosedNotchHeight))
                            }
                        } else {
-                           let inset = vm.isFloatingIsland ? 2 * cornerRadiusInsets.closed.bottom : 20
+                           let inset = vm.isFloatingIsland ? 2 * horizontalContentInset : 20
                            Rectangle().fill(.clear)
                                .frame(width: max(0, floatingClosedSize.width - inset), height: floatingClosedSize.height)
                        }
@@ -861,6 +972,8 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     case .codex:
                         CodexIslandPanel()
+                            // The shell already supplies 12 points on each side.
+                            .padding(.horizontal, vm.isFloatingIsland ? -horizontalContentInset : 0)
                     }
                 }
                 .transition(
@@ -905,21 +1018,23 @@ struct ContentView: View {
 
     /// Timer shown in the main pill when no music summary owns it.
     private func FloatingTimerLiveActivity() -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        let pillSize = floatingClosedSize
+        let fontSize = max(10, min(13, pillSize.height * 0.39))
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
             let seconds = timerManager.timer.seconds(at: context.date)
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 Image(systemName: "timer")
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                Spacer(minLength: 6)
+                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                Spacer(minLength: 2)
                 Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.75)
             }
             .foregroundStyle(.white)
-            .frame(width: vm.closedNotchSize.width - 2 * cornerRadiusInsets.closed.bottom,
-                   height: vm.effectiveClosedNotchHeight)
+            .frame(width: max(0, pillSize.width - 2 * horizontalContentInset),
+                   height: pillSize.height)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Timer")
             .accessibilityValue(Text(verbatim: "\(seconds) seconds"))
@@ -938,7 +1053,8 @@ struct ContentView: View {
                     playsCaseTurn: notice.media == .airpodsCase,
                     side: airpodsCaseSide,
                     ringSide: airpodsRingSide,
-                    battery: notice.battery
+                    battery: notice.battery,
+                    leadingInset: vm.isFloatingIsland ? 0 : 10
                 )
             case .none:
                 HStack(spacing: 6) {
@@ -953,7 +1069,7 @@ struct ContentView: View {
                 .padding(.horizontal, 10)
             }
         }
-        .frame(width: noticePillWidth(notice), height: vm.effectiveClosedNotchHeight)
+        .frame(width: noticePillWidth(notice), height: noticePillHeight)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(noticeAccessibilityLabel(notice))
     }
@@ -961,6 +1077,9 @@ struct ContentView: View {
     /// The case notice parks a small ring against the right end of the pill, so it may use the pill
     /// width minus only the rounded end. Every other notice keeps the original corner inset.
     private func noticePillWidth(_ notice: IslandNoticeCenter.Notice) -> CGFloat {
+        if vm.isFloatingIsland && !isFloatingIdle {
+            return max(0, floatingClosedSize.width - 2 * horizontalContentInset)
+        }
         switch notice.media {
         case .airpodsCase:
             return vm.closedNotchSize.width - 2 * airpodsPillEndInset
@@ -1013,33 +1132,45 @@ struct ContentView: View {
         }
     }
 
+    /// Closed height shared by the notice artwork, battery ring and outer frame.
+    private var noticePillHeight: CGFloat {
+        vm.isFloatingIsland ? floatingClosedSize.height : vm.effectiveClosedNotchHeight
+    }
+
     /// Artwork edge for the AirPods case turn, fitted to the closed pill.
     private var airpodsCaseSide: CGFloat {
-        max(16, min(vm.effectiveClosedNotchHeight - 4, 34))
+        max(16, min(noticePillHeight - 4, 34))
     }
 
     /// Ring edge: clearly smaller than the artwork, so it reads as a gauge instead of filling the
     /// pill. Scales with the pill height and stays legible at the smallest setting.
     private var airpodsRingSide: CGFloat {
-        max(14, min(vm.effectiveClosedNotchHeight * 0.56, 22))
+        max(14, min(noticePillHeight * 0.56, 22))
     }
 
     /// Distance kept from the pill ends for the case notice. The pill ends are semicircles of
     /// radius `height / 2`; a ring of this size stays inside the outline at this inset.
     private var airpodsPillEndInset: CGFloat {
-        max(4, vm.effectiveClosedNotchHeight * 0.14)
+        max(4, noticePillHeight * 0.14)
     }
 
     private func FloatingMusicLiveActivity() -> some View {
-        HStack(spacing: 0) {
-            FloatingMusicArtwork(image: musicManager.albumArt, size: 29, cornerRadius: 9,
+        let pillSize = floatingCompactActivitySize
+        let slot = min(pillSize.height, pillSize.width / 2)
+        let inset = slot * 0.12
+        let diameter = slot - 2 * inset
+        return HStack(spacing: 0) {
+            FloatingMusicArtwork(image: musicManager.albumArt, size: diameter,
                                  namespace: albumArtNamespace, isPlaying: musicManager.isPlaying)
+                .frame(width: slot, height: slot)
             Spacer(minLength: 0)
             FloatingMusicSpectrum(isPlaying: musicManager.isPlaying, artworkColor: musicManager.avgColor,
-                                  sourceBundleIdentifier: musicManager.bundleIdentifier, namespace: albumArtNamespace)
+                                  sourceBundleIdentifier: musicManager.bundleIdentifier,
+                                  namespace: albumArtNamespace, scale: diameter / 24)
+                .frame(width: slot, height: slot)
         }
-        .frame(width: vm.closedNotchSize.width - 2 * cornerRadiusInsets.closed.bottom,
-               height: vm.effectiveClosedNotchHeight)
+        .frame(width: pillSize.width, height: pillSize.height)
+        .containerShape(Capsule(style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Open music app")
         .accessibilityValue(Text(verbatim: "\(musicManager.songTitle), \(musicManager.artistName)"))
@@ -1520,7 +1651,7 @@ private struct FloatingMusicPanelShape: Shape {
 struct FloatingMusicArtwork: View {
     let image: NSImage
     let size: CGFloat
-    let cornerRadius: CGFloat
+    var cornerRadius: CGFloat? = nil
     let namespace: Namespace.ID
     var isPlaying: Bool = true
 
@@ -1530,7 +1661,8 @@ struct FloatingMusicArtwork: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = cornerRadius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) }
+            ?? AnyShape(ContainerRelativeShape())
         shape.fill(.clear)
             .overlay {
                 Image(nsImage: image)
@@ -1598,6 +1730,7 @@ struct FloatingMusicSpectrum: View {
     let sourceBundleIdentifier: String?
     let namespace: Namespace.ID
     var isExpanded = false
+    var scale: CGFloat = 1
 
     @Default(.useMusicVisualizer) private var useMusicVisualizer
     @Default(.coloredSpectrogram) private var coloredSpectrogram
@@ -1614,7 +1747,7 @@ struct FloatingMusicSpectrum: View {
 
     private func spectrumStyle(at date: Date? = nil) -> AnyShapeStyle {
         guard isPlaying && coloredSpectrogram else {
-            return AnyShapeStyle(Color.white.opacity(0.85))
+            return AnyShapeStyle(Color.primary.opacity(0.85))
         }
         let colors = playbackColors
         guard let date else {
@@ -1637,12 +1770,12 @@ struct FloatingMusicSpectrum: View {
                 waveform
             } else {
                 Image(systemName: "waveform")
-                    .font(.system(size: isExpanded ? 14 : 11, weight: .bold, design: .rounded))
+                    .font(.system(size: (isExpanded ? 14 : 11) * scale, weight: .bold, design: .rounded))
                     .foregroundStyle(spectrumStyle())
             }
         }
         .matchedGeometryEffect(id: "spectrum", in: namespace)
-        .frame(width: isExpanded ? 30 : 24, height: isExpanded ? 24 : 18)
+        .frame(width: (isExpanded ? 30 : 24) * scale, height: (isExpanded ? 24 : 23) * scale)
         .accessibilityHidden(true)
     }
 
@@ -1651,6 +1784,7 @@ struct FloatingMusicSpectrum: View {
         let usesAudio = qqMusicRealWaveform && sourceBundleIdentifier == QQMusicWaveform.bundleIdentifier
         return TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animates)) { timeline in
             let levels = animates && usesAudio ? QQMusicWaveform.shared.levels : nil
+            let mean = levels.map { $0.reduce(0, +) / Float(max(1, $0.count)) } ?? 0
             GeometryReader { geometry in
                 let barCount = Self.restingHeights.count
                 let barWidth = geometry.size.width / CGFloat(barCount * 2)
@@ -1660,7 +1794,7 @@ struct FloatingMusicSpectrum: View {
                     .mask {
                         HStack(spacing: barWidth) {
                             ForEach(0..<barCount) { index in
-                                let fraction = levels.map { 0.08 + 0.90 * CGFloat($0[index]) }
+                                let fraction = levels.map { amplifiedHeight($0[index], mean: mean) }
                                     ?? barHeight(at: index, date: timeline.date, animates: animates && !usesAudio)
                                 Capsule()
                                     .frame(width: barWidth, height: geometry.size.height * fraction)
@@ -1673,6 +1807,13 @@ struct FloatingMusicSpectrum: View {
         }
     }
 
+    // Keep the six time slices in order. Boost differences without normalising
+    // silence into a full-scale beat or flattening every loud passage.
+    private func amplifiedHeight(_ level: Float, mean: Float) -> CGFloat {
+        let signal = 1.38 * level + 1.7 * (level - mean) - 0.075
+        return 0.045 + 0.955 * CGFloat(min(1, max(0, signal)))
+    }
+
     private func barHeight(at index: Int, date: Date, animates: Bool) -> CGFloat {
         let rest = Self.restingHeights[index]
         guard animates else { return rest }
@@ -1681,7 +1822,7 @@ struct FloatingMusicSpectrum: View {
         let time = date.timeIntervalSinceReferenceDate
         let pulse = 0.5 + 0.5 * sin(time * (5.2 + phase * 0.25) + phase * 1.25)
         let envelope = 0.75 + 0.25 * cos(time * 2.1 - phase)
-        return rest + (0.88 - rest) * pulse * envelope
+        return 0.045 + 0.955 * min(1, pulse * envelope * 1.46)
     }
 }
 

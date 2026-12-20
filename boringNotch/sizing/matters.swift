@@ -24,7 +24,21 @@ let cornerRadiusInsets: (opened: (top: CGFloat, bottom: CGFloat), closed: (top: 
 }
 
 @MainActor func notchPanelTop(on screen: NSScreen) -> CGFloat {
-    usesFloatingIsland(on: screen) ? screen.visibleFrame.maxY - 8 : screen.frame.maxY
+    guard usesFloatingIsland(on: screen) else { return screen.frame.maxY }
+
+    let baseSize = getClosedNotchSize(screenUUID: screen.displayUUID)
+    let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    let isBuiltIn = displayID.map { CGDisplayIsBuiltin($0.uint32Value) != 0 } ?? false
+    let idleSize = IslandMotionGeometry.closedSize(
+        baseSize,
+        isIdle: true,
+        referenceDisplayWidth: isBuiltIn ? screen.frame.width : nil
+    )
+    let compactHeight = IslandMotionGeometry.compactActivitySize(relativeTo: idleSize).height
+    // Keep the floating pill close to the top edge. WindowServer rounds the panel origin up to
+    // the next point, so a strict third still leaves noticeably more than a third of the visible
+    // pill height above it; a quarter gives the lighter top inset requested on this display.
+    return screen.frame.maxY - compactHeight / 4
 }
 
 // Closed pill length: 120% of the previous 125 pt. The slider range is scaled by the same factor so

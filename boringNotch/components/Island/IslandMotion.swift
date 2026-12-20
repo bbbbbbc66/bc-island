@@ -15,23 +15,32 @@
 //  - outline, shadow and the screen-rect probe stay owned by the host
 //
 
+import AppKit
 import SwiftUI
 
 // MARK: - Geometry
 
 struct IslandMotionGeometry: Equatable {
+    /// Every compact floating activity is slightly larger than the idle capsule while staying
+    /// tied to the same display-aware baseline.
+    static let compactActivityScale: CGFloat = 1.10
+
     var width: CGFloat
     var height: CGFloat
     var radius: CGFloat
     var sideWidth: CGFloat
     var sideHeight: CGFloat
     var gap: CGFloat
+    /// Stable vertical reference for a split side pill. It stays at the compact resident height
+    /// while the main pill opens, and is intentionally excluded from `animatableData`.
+    var compactAnchorHeight: CGFloat
     /// Only used by the simulated-notch style.
     var topRadius: CGFloat
     var bottomRadius: CGFloat
 
     init(width: CGFloat, height: CGFloat, radius: CGFloat,
          sideWidth: CGFloat = 0, sideHeight: CGFloat = 0, gap: CGFloat = -12,
+         compactAnchorHeight: CGFloat = 0,
          topRadius: CGFloat = 0, bottomRadius: CGFloat = 0) {
         self.width = width
         self.height = height
@@ -39,6 +48,7 @@ struct IslandMotionGeometry: Equatable {
         self.sideWidth = sideWidth
         self.sideHeight = sideHeight
         self.gap = gap
+        self.compactAnchorHeight = compactAnchorHeight
         self.topRadius = topRadius
         self.bottomRadius = bottomRadius
     }
@@ -53,13 +63,23 @@ struct IslandMotionGeometry: Equatable {
         return CGSize(width: baseSize.width * 0.40, height: baseSize.height * 0.72)
     }
 
+    static func compactActivitySize(relativeTo idleSize: CGSize) -> CGSize {
+        CGSize(width: idleSize.width * compactActivityScale,
+               height: idleSize.height * compactActivityScale)
+    }
+
     func layout(in canvas: CGSize, top: CGFloat = 0) -> IslandMotionLayout {
         // The main island stays centred on the canvas, never on the combined row.
         let w = max(0, min(width, canvas.width))
         let y = max(0, min(top, canvas.height))
         let h = max(0, min(height, canvas.height - y))
         let main = CGRect(x: (canvas.width - w) / 2, y: y, width: w, height: h)
-        let centerY = y + min(h / 2, 18)
+        // A split side pill follows the compact pill's centre, not the expanded panel's height.
+        // The anchor is separate from the animated height so the side stays centred while the
+        // main pill opens and closes.
+        let anchorHeight = compactAnchorHeight > 1 ? compactAnchorHeight : max(sideHeight, 28)
+        let compactCenterOffset = min(anchorHeight / 2, 18)
+        let centerY = y + min(h / 2, compactCenterOffset)
         let sh = max(0, min(sideHeight, min(centerY * 2, (canvas.height - centerY) * 2)))
         // Keep the side pill a bounded distance from the main pill during an overshoot.
         let left = max(main.midX, min(main.maxX + gap, canvas.width))
@@ -108,11 +128,56 @@ private struct IslandMotionMainOutline: Shape {
     }
 }
 
+/// Desktop-backed material for the expanded floating island. AppKit's visual effect view is the
+/// supported way to sample what is actually behind a transparent window without asking for screen
+/// recording access.
+private struct LiquidGlassBackdrop: NSViewRepresentable {
+    @Environment(\.colorScheme) private var scheme
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = scheme == .light ? .menu : .hudWindow
+        view.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.isEmphasized = false
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = scheme == .light ? .menu : .hudWindow
+        view.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+        view.blendingMode = .behindWindow
+        view.state = .active
+    }
+}
+
+/// A narrow neutral reflection follows the animated outline in both rendering paths.
+private struct LiquidGlassFinish: View {
+    let outline: IslandMotionMainOutline
+
+    var body: some View {
+        ZStack {
+            outline.stroke(
+                LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.04),
+                                        .white.opacity(0.16)],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 5
+            )
+            .blur(radius: 2)
+            outline.stroke(.black.opacity(0.34), lineWidth: 1)
+        }
+    }
+}
+
 // MARK: - Surface
 
 /// One stable surface. The host keeps its music/timer state, gestures, window positioning and
 /// panel lifecycle; only the geometry is animated here.
 struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     typealias AnimatableData = AnimatablePair<
         AnimatablePair<CGFloat, CGFloat>,
         AnimatablePair<
@@ -125,9 +190,17 @@ struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatab
     let canvas: CGSize
     let top: CGFloat
     /// Target size of the main content. Not animated: the shape reveals it.
+    let targetHeight: CGFloat
     let mainContentSize: CGSize
     let shapeStyle: IslandMotionShapeStyle
     let fillsBackground: Bool
+    /// The expanded floating island uses translucent desktop-backed glass while every compact,
+    /// split and physical-notch state keeps the original solid black surface.
+    let liquidGlass: Bool
+    /// Start desktop sampling during hover so the expand transition never waits for its first
+    /// real background frame.
+    let liquidGlassPrewarm: Bool
+    let screenUUID: String?
     let outline: (color: Color, width: CGFloat)?
     let shadow: (color: Color, radius: CGFloat)?
     /// Opacity of the side pill. Stays 1 for the normal spring travel; Reduce Motion drives it so
@@ -143,6 +216,9 @@ struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatab
          mainContentSize: CGSize,
          shapeStyle: IslandMotionShapeStyle = .rounded,
          fillsBackground: Bool = true,
+         liquidGlass: Bool = false,
+         liquidGlassPrewarm: Bool = false,
+         screenUUID: String? = nil,
          outline: (color: Color, width: CGFloat)? = nil,
          shadow: (color: Color, radius: CGFloat)? = nil,
          sideFade: Double = 1,
@@ -152,9 +228,13 @@ struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatab
         self.geometry = geometry
         self.canvas = canvas
         self.top = top
+        self.targetHeight = geometry.height
         self.mainContentSize = mainContentSize
         self.shapeStyle = shapeStyle
         self.fillsBackground = fillsBackground
+        self.liquidGlass = liquidGlass
+        self.liquidGlassPrewarm = liquidGlassPrewarm
+        self.screenUUID = screenUUID
         self.outline = outline
         self.shadow = shadow
         self.sideFade = sideFade
@@ -197,9 +277,18 @@ struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatab
         )
         let sideShape = Capsule(style: .continuous)
         let sideVisible = layout.side.width > 1 && layout.side.height > 1
-        let sideReady = layout.side.width >= 48 && layout.side.height >= 24
+        let revealWidth = min(52, max(1, layout.side.height))
+        let sideReady = layout.side.width >= revealWidth * 0.92 && layout.side.height > 1
             && layout.side.minX >= layout.main.maxX
-        let sideContentOpacity = Double(max(0, min(1, (layout.side.width - 28) / 24)))
+        let sideContentOpacity = Double(max(0, min(1, 2 * layout.side.width / revealWidth - 1)))
+        // The black shell and every optical layer share one material clock. The shell fades over
+        // the already-live glass, so the transition can never thin out or flash transparent
+        // between two independently cross-faded materials.
+        let materialAnimation: Animation? = reduceMotion
+            ? nil
+            : (liquidGlass
+                ? .timingCurve(0.20, 0.72, 0.24, 1.0, duration: 0.56)
+                : .easeOut(duration: 0.28))
 
         return ZStack(alignment: .topLeading) {
             Color.clear.allowsHitTesting(false)
@@ -212,19 +301,49 @@ struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatab
                 .allowsHitTesting(false)
                 .animation(.easeInOut(duration: 0.16), value: sideFade)
 
-            mainOutline
-                .fill(fillsBackground ? Color.black : Color.clear)
-                .shadow(
-                    color: shadow?.color ?? .clear,
-                    radius: shadow?.radius ?? 0
-                )
-                .allowsHitTesting(false)
+            ZStack {
+                if fillsBackground {
+                    // AppKit's supported behind-window blur stays underneath as the fallback when
+                    // ScreenCaptureKit is not authorised or a capture frame has not arrived yet.
+                    LiquidGlassBackdrop()
+                        .frame(width: canvas.width, height: canvas.height)
+
+                    LiquidGlassDesktopBackdrop(
+                        canvas: canvas,
+                        rect: layout.main,
+                        radius: layout.mainRadius,
+                        isActive: liquidGlass,
+                        isPrewarming: liquidGlassPrewarm && !liquidGlass,
+                        screenUUID: screenUUID
+                    )
+                    .frame(width: canvas.width, height: canvas.height)
+
+                    LiquidGlassFinish(outline: mainOutline)
+                    .opacity(liquidGlass ? 1 : 0)
+                    .animation(materialAnimation, value: liquidGlass)
+
+                    // This single shell sits above the complete glass stack. At rest it is pure
+                    // black; opening continuously lowers its opacity to reveal the live material.
+                    Color.black
+                        .opacity(liquidGlass ? 0 : 1)
+                        .animation(materialAnimation, value: liquidGlass)
+                }
+            }
+            .mask(mainOutline.fill(.white))
+            .compositingGroup()
+            .shadow(
+                color: shadow?.color ?? .clear,
+                radius: shadow?.radius ?? 0
+            )
+            .allowsHitTesting(false)
 
             // Content is laid out at its target size and revealed by the animated outline, so the
             // activity pages never reflow while the island opens or closes.
             mainContent()
                 .frame(width: mainContentSize.width, height: mainContentSize.height, alignment: .top)
                 .frame(width: canvas.width, height: canvas.height, alignment: .top)
+                // Centre the reveal on the moving pill without moving its screen hit probe.
+                .offset(y: shapeStyle == .rounded ? layout.main.midY - targetHeight / 2 : 0)
                 .clipShape(mainOutline)
                 .contentShape(.interaction, mainOutline)
                 .background(
@@ -240,6 +359,7 @@ struct IslandMotionSurface<MainContent: View, SideContent: View>: View, Animatab
             }
 
             sideContent()
+                .environment(\.colorScheme, .dark)
                 .frame(width: layout.side.width, height: layout.side.height)
                 .clipped()
                 .clipShape(sideShape)

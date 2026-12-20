@@ -253,6 +253,9 @@ struct HeadphoneNoticeContent: View {
     var ringSide: CGFloat = 20
     /// Real battery reading, or `nil` when none could be read.
     let battery: Int?
+    /// Leading inset used by the legacy notch layout. Floating pills already provide their own
+    /// balanced outer inset.
+    var leadingInset: CGFloat = 10
 
     private var frames: [NSImage] { playsCaseTurn ? AirPodsCaseSequence.frames : [] }
 
@@ -271,6 +274,6 @@ struct HeadphoneNoticeContent: View {
             IslandBatteryRing(level: battery, side: ringSide)
         }
         .foregroundStyle(.white)
-        .padding(.leading, 10)
+        .padding(.leading, leadingInset)
     }
 }

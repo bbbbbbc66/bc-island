@@ -118,6 +118,7 @@ struct AlbumArtView: View {
 }
 
 struct MusicControlsView: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var musicManager = MusicManager.shared
         @EnvironmentObject var vm: BoringViewModel
         @ObservedObject var webcamManager = WebcamManager.shared
@@ -225,12 +226,12 @@ struct MusicControlsView: View {
 
     private func floatingMetadata(width: CGFloat) -> some View {
         let artistColor = Defaults[.playerColorTinting]
-            ? Color(nsColor: musicManager.avgColor.blended(withFraction: 0.5, of: .white) ?? musicManager.avgColor)
-            : .white.opacity(0.6)
+            ? Color(nsColor: musicManager.avgColor.blended(withFraction: 0.5, of: scheme == .light ? .black : .white) ?? musicManager.avgColor)
+            : .primary.opacity(0.68)
         return VStack(alignment: .leading, spacing: 1) {
             floatingTrackText($musicManager.songTitle, width: width,
                               font: .system(size: 17, weight: .bold, design: .rounded),
-                              color: .white, height: 21)
+                              color: .primary, height: 21)
             if !Defaults[.hideMediaSecondaryText] {
                 floatingTrackText($musicManager.artistName, width: width,
                                   font: .system(size: 13.5, weight: .medium, design: .rounded),
@@ -278,7 +279,7 @@ struct MusicControlsView: View {
             }
             if allowsShelf || allowsCamera || !secondary.isEmpty {
                 HoverButton(icon: showsFloatingOptions ? "xmark" : "ellipsis",
-                            iconColor: .white.opacity(0.55), iconSize: 18) {
+                            iconColor: .primary.opacity(0.65), iconSize: 18) {
                     withAnimation(.smooth(duration: 0.22)) {
                         showsFloatingOptions.toggle()
                     }
@@ -292,7 +293,7 @@ struct MusicControlsView: View {
         HStack(spacing: 4) {
             floatingButtons(slots, spacing: 4, isSecondary: true)
             if allowsShelf {
-                HoverButton(icon: "tray", iconColor: .white.opacity(0.7), iconSize: 18) {
+                HoverButton(icon: "tray", iconColor: .primary.opacity(0.7), iconSize: 18) {
                     withAnimation(.smooth) {
                         coordinator.currentView = .shelf
                     }
@@ -300,7 +301,7 @@ struct MusicControlsView: View {
                 .accessibilityLabel("Shelf")
             }
             if allowsCamera {
-                HoverButton(icon: "web.camera", iconColor: .white.opacity(0.7), iconSize: 18) {
+                HoverButton(icon: "web.camera", iconColor: .primary.opacity(0.7), iconSize: 18) {
                     showsFloatingOptions = false
                     vm.toggleCameraPreview()
                 }
@@ -551,7 +552,7 @@ struct VolumeControlView: View {
             }) {
                 Image(systemName: volumeIcon)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundColor(musicManager.volumeControlSupported ? .white : .gray)
+                    .foregroundColor(musicManager.volumeControlSupported ? .primary : .gray)
             }
             .buttonStyle(PlainButtonStyle())
             .disabled(!musicManager.volumeControlSupported)
@@ -673,6 +674,7 @@ struct NotchHomeView: View {
 }
 
 struct MusicSliderView: View {
+    @Environment(\.colorScheme) private var scheme
     @Binding var sliderValue: Double
     @Binding var duration: Double
     @Binding var lastDragged: Date
@@ -730,7 +732,7 @@ struct MusicSliderView: View {
         .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
         .foregroundStyle(
             Defaults[.playerColorTinting]
-                ? Color(nsColor: color.blended(withFraction: 0.45, of: .white) ?? color) : .white.opacity(0.55)
+                ? Color(nsColor: color.blended(withFraction: 0.45, of: scheme == .light ? .black : .white) ?? color) : .primary.opacity(0.65)
         )
     }
 
@@ -740,7 +742,7 @@ struct MusicSliderView: View {
             range: 0...duration,
             color: Defaults[.sliderColor] == SliderColorEnum.albumArt
                 ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.8)
-                : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
+                : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : (isFloating && scheme == .light ? .blue : .white),
             dragging: $dragging,
             lastDragged: $lastDragged,
             onValueChange: onValueChange,
@@ -790,7 +792,7 @@ struct CustomSlider: View {
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-            let height: CGFloat = compactTrack ? (dragging ? 11 : 9) : (dragging ? 9 : 5)
+            let height: CGFloat = compactTrack ? (dragging ? 8 : 6) : (dragging ? 9 : 5)
             let rangeSpan = range.upperBound - range.lowerBound
 
             let progress = rangeSpan == .zero ? 0 : (value - range.lowerBound) / rangeSpan
@@ -798,7 +800,7 @@ struct CustomSlider: View {
 
             ZStack(alignment: .leading) {
                 Rectangle()
-                    .fill(.gray.opacity(0.3))
+                    .fill(compactTrack ? Color.primary.opacity(0.13) : .gray.opacity(0.3))
                     .frame(height: height)
 
                 Rectangle()
@@ -807,6 +809,16 @@ struct CustomSlider: View {
                     .conditionalModifier(compactTrack) { $0.clipShape(Capsule()) }
             }
             .cornerRadius(height / 2)
+            .overlay(alignment: .leading) {
+                if compactTrack && rangeSpan > 0 {
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: 19, height: 15)
+                        .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                        .offset(x: max(0, min(width - 19, filledTrackWidth - 9.5)))
+                        .allowsHitTesting(false)
+                }
+            }
             .frame(height: 12)
             .contentShape(Rectangle())
             .gesture(

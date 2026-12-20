@@ -688,7 +688,12 @@ final class CodexIslandActivity: NSObject, ObservableObject {
 
     @Published private(set) var current: Activity?
     private var active: [Activity] = []
+    /// Working activities must receive periodic heartbeats from the Codex monitor.
+    /// This lease prevents a missed completion event from leaving "Working" on screen forever.
+    private static let workingLease: TimeInterval = 15
+    private var workingHeartbeats: [UUID: Date] = [:]
     private var clearTask: Task<Void, Never>?
+    private var workingLeaseTask: Task<Void, Never>?
     private var completionActivity: NSObjectProtocol?
 
     var activeCount: Int { active.count }
@@ -728,6 +733,10 @@ final class CodexIslandActivity: NSObject, ObservableObject {
                                 canOpenChat: parts.count == 3 && parts[2] == "local")
         let previous = active.first { $0.session == session }
         if previous?.phase == .needsReply, !answered, phase == .working || phase == .finished { return }
+        if phase == .working {
+            workingHeartbeats[session] = Date()
+            startWorkingLeaseMonitorIfNeeded()
+        }
         guard previous != activity else { return }
         guard current != activity else { return }
         clearTask?.cancel()
@@ -736,6 +745,9 @@ final class CodexIslandActivity: NSObject, ObservableObject {
 
         if phase == .working || phase.waiting {
             active.append(activity)
+        } else {
+            workingHeartbeats.removeValue(forKey: session)
+            stopWorkingLeaseMonitorIfIdle()
         }
         if let next = active.last(where: { $0.phase.waiting }) ?? active.last {
             current = next
@@ -748,12 +760,53 @@ final class CodexIslandActivity: NSObject, ObservableObject {
             clearTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(phase == .finished ? 10 : 5))
                 guard !Task.isCancelled, let self else { return }
-                self.current = nil
-                self.endCompletionActivity()
-                NSLog("Codex island activity cleared: %@", phase.rawValue)
+                self.clearTerminalActivity(activity)
             }
         }
         NSLog("Codex island activity: %@", phase.rawValue)
+    }
+
+    private func clearTerminalActivity(_ activity: Activity) {
+        guard current == activity else { return }
+        current = nil
+        clearTask = nil
+        endCompletionActivity()
+        NSLog("Codex island activity cleared: %@", activity.phase.rawValue)
+    }
+
+    private func startWorkingLeaseMonitorIfNeeded() {
+        guard workingLeaseTask == nil else { return }
+        workingLeaseTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                self.expireStaleWorkingActivities()
+            }
+        }
+    }
+
+    private func stopWorkingLeaseMonitorIfIdle() {
+        guard !active.contains(where: { $0.phase == .working }) else { return }
+        workingLeaseTask?.cancel()
+        workingLeaseTask = nil
+    }
+
+    private func expireStaleWorkingActivities(now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-Self.workingLease)
+        let expired = active.filter { activity in
+            guard activity.phase == .working else { return false }
+            guard let heartbeat = workingHeartbeats[activity.session] else { return true }
+            return heartbeat <= cutoff
+        }
+        for activity in expired {
+            active.removeAll { $0.session == activity.session }
+            workingHeartbeats.removeValue(forKey: activity.session)
+            if current == activity {
+                current = active.last(where: { $0.phase.waiting }) ?? active.last
+            }
+            NSLog("Codex island activity expired without heartbeat: %@", activity.session.uuidString)
+        }
+        stopWorkingLeaseMonitorIfIdle()
     }
 
     private func endCompletionActivity() {
